@@ -85,6 +85,13 @@
       "when": 1794955923700,
       "tag": "0011_skin_color_beauty",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795277896282,
+      "tag": "0012_resume_where_left",
+      "breakpoints": true
     }
   ]
 }

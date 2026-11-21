@@ -5,7 +5,8 @@ import { getChannel, MediaTooLargeError } from "@/lib/channel";
 import { isConfigError } from "@/lib/env";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { endUnderage, eraseUser, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
+import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
+import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
 import { getNextQuestion } from "@/lib/profile";
 import { getSetting, msg } from "@/lib/settings";
 import { isExplicitYes } from "@/lib/photos";
@@ -125,6 +126,15 @@ export async function preflight(messageId: string): Promise<NextAction> {
     return done();
   }
 
+  // A greeting after a break: pick up exactly where they left off, without asking whether to continue.
+  if (m.type === "text" && isGreeting(text)) {
+    const resume = await resumePrompt(user);
+    if (resume) {
+      await sendToUser(phone, `${await msg("welcome_back")}\n\n${resume.text}`, { dedupeKey: gateKey, deferOnFailure: true, requestPhone: resume.requestPhone });
+      return done();
+    }
+  }
+
   const contactStep = pendingContactStep(user);
   if (contactStep) {
     const handled = await contactStepReply(m, user, contactStep, gateKey);
@@ -137,6 +147,25 @@ export async function preflight(messageId: string): Promise<NextAction> {
   if (m.type === "text" && text.trim()) return "agent";
   await sendToUser(phone, await msg("unsupported_type"), { dedupeKey: gateKey, deferOnFailure: true });
   return done();
+}
+
+/**
+ * What this person still owes us, most important first: the contact step, the next profile question, a question
+ * the other side of a match asked them, then a proposal they have not opened. Null when nothing is waiting.
+ */
+export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ text: string; requestPhone: boolean } | null> {
+  const phone = user.phone;
+  if (!user.profileComplete) {
+    const next = await getNextQuestion(phone);
+    if (next) return { text: next.bengaliText, requestPhone: false };
+  }
+  const step = pendingContactStep(user);
+  if (step) return { text: await contactQuestion(step, user.contactPhone), requestPhone: step === "number" };
+  const [question] = await questionsFor(phone);
+  if (question) return { text: await msg("match_question_to_owner", { question: question.question }), requestPhone: false };
+  const offered = (await visibleMatches(phone)).find((m) => stepFor(m, phone) === "offered");
+  if (offered) return { text: await offerText(offered, phone), requestPhone: false };
+  return null;
 }
 
 const extFor = (mime: string) =>

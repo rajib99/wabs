@@ -80,6 +80,23 @@ export function parseYesNo(text: string): YesNo {
   return "unclear";
 }
 
+/**
+ * A message that is only a greeting or a "are you there?" ping, with nothing to answer in it: "hi", "হ্যালো",
+ * "আসসালামু আলাইকুম", "salam", "hello BS", "আছেন?". Used to pick up where the person left off.
+ */
+export function isGreeting(text: string): boolean {
+  const t = squeezeLatin(text)
+    .replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, " ") // 👋 and other emoji
+    .replace(/[!.,?।:;'"\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return /\p{Extended_Pictographic}/u.test(text); // only a wave or a smile
+  const words = String.raw`(?:hi|hey|helo|hello|hlw|hy|salam|slm|aslm|asalamu\s*alaikum|as?salamu?\s*ala?i?kum|asalam\s*o?\s*alaikum|go+d\s*(?:morning|evening|afternoon)|start|hai`
+    + String.raw`|হাই|হায়|হেই|হ্যালো|হেলো|সালাম|আসসালামু\s*আলাইকুম|আস্সালামু\s*আলাইকুম|আসসালামুয়ালাইকুম|শুভ\s*(?:সকাল|সন্ধ্যা|দুপুর)|আছেন|আছো|নমস্কার|আদাব)`;
+  const tail = String.raw`(?:\s+(?:bs|ভাই|আপু|apu|vai|bhai|sir|স্যার))?`;
+  return new RegExp(`^${words}(?:\\s+${words})*${tail}$`, "u").test(t);
+}
+
 /** "18 er beshi", "under 18", "18+": a number with a comparison is not a stated age, so it is left to the interpreter. */
 const AGE_COMPARISON_RE = /\u0995\u09ae|\u09ac\u09c7\u09b6\u09bf|\u09a8\u09bf\u099a\u09c7|\u0989\u09aa\u09b0\u09c7|\u09b9\u09af\u09bc\u09a8\u09bf|\u09aa\u09c2\u09b0\u09cd\u09a3|\b(?:kom|kam|beshi|besi|under|over|below|above|less|more|niche|nice|upore|hoyni|hoy\s*ni|purno|puron|plus)\b|[+<>]/i;
 

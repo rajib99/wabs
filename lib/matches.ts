@@ -127,9 +127,13 @@ export async function matchCardText(viewedPhone: string, score: number): Promise
  * Asks `viewer` whether they want to see the details of a match. Outside the 24-hour window the match_intro
  * template goes instead: a generic alert with no placeholders. The question is asked again once they reply.
  */
+/** The "want to see the details?" question for one side of a match. */
+export async function offerText(match: Match, viewer: string) {
+  return msg(viewer === match.userA ? "match_offer" : "match_offer_b", { match_percent: toBengaliDigits(Math.round(match.score)) });
+}
+
 async function offerMatch(match: Match, viewer: string) {
-  const key = viewer === match.userA ? "match_offer" : "match_offer_b";
-  const text = await msg(key, { match_percent: toBengaliDigits(Math.round(match.score)) });
+  const text = await offerText(match, viewer);
   await sendToUser(viewer, text, { dedupeKey: `offer-${match.id}-${viewer}`, template: "match_intro" });
 }
 

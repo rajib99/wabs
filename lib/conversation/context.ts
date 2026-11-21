@@ -5,7 +5,7 @@ import { logger } from "@/lib/logger";
 import { cardFields, matchCardText, matchesSentCount, otherParty, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { PAYABLE_STATES, paymentInfo, pendingPaymentsForUser } from "@/lib/payments";
 import { toBengaliDigits } from "@/lib/text";
-import { CONFIDENT, isSettled, loadAnswers, loadQuestions } from "@/lib/profile";
+import { CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
 import { type ContactStep, pendingContactStep } from "./contact";
 
 const { messages, preferences, photos, photoRequests } = schema;
@@ -24,6 +24,8 @@ export type AgentContext = {
   /** step: offered (asked whether to see details; card is null until then), viewing, waiting_for_other_side, both_interested, number_shared. */
   active_matches: { match_id: string; step: string; match_percent: string; payment_open: boolean; number_requested: boolean; card: string | null }[];
   pending_questions_for_you: { question_id: string; match_id: string; question: string }[];
+  /** While the profile is unfinished: the question to ask next, so a returning user picks up where they left off. */
+  next_question: { key: string; text: string } | null;
   /** How many proposals this user has been sent in all; get_past_matches lists them. */
   matches_sent: number;
   pending_photo_requests: { request_id: string; from_age: string; from_district: string }[];
@@ -85,6 +87,7 @@ export async function buildContext(phone: string, messageId: string, text: strin
   const [questionsForMe, sentCount] = await Promise.all([questionsFor(phone), matchesSentCount(phone)]);
   const [user] = await d.select().from(schema.users).where(eq(schema.users.phone, phone));
   const byKey = new Map(answers.map((a) => [a.questionKey, a]));
+  const nextQuestion = user?.profileComplete ? undefined : pendingQuestions(questions, answers)[0];
 
   const requests = await d.select().from(photoRequests).where(and(eq(photoRequests.owner, phone), eq(photoRequests.status, "pending")));
   const [unconfirmed] = await d.select({ n: sql<number>`count(*)::int` }).from(photos).where(and(eq(photos.phone, phone), isNull(photos.ownerConfirmedAt)));
@@ -111,6 +114,7 @@ export async function buildContext(phone: string, messageId: string, text: strin
     questions: questions.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: isSettled(byKey.get(q.key)) })),
     to_confirm: answers.filter((a) => a.confidence < CONFIDENT && !a.confirmAskedAt).map((a) => ({ question_key: a.questionKey, value: a.value })),
     active_matches: activeMatches,
+    next_question: nextQuestion ? { key: nextQuestion.key, text: nextQuestion.bengaliText } : null,
     pending_questions_for_you: questionsForMe.map((q) => ({ question_id: q.id, match_id: q.matchId, question: q.question })),
     matches_sent: sentCount,
     pending_photo_requests: await Promise.all(requests.map(async (r) => {

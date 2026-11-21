@@ -63,3 +63,54 @@ describe("contact number comes last", () => {
     expect((await outbound(P)).at(-2)).toContain("প্রোফাইল সম্পূর্ণ"); // then the new-proposal alert request
   });
 });
+
+describe("picking up where they left off", () => {
+  const greet = async (phone: string, text = "hi") => preflight((await inbound(phone, text)).id);
+  it("recognises greetings, and not answers", async () => {
+    const { isGreeting } = await import("@/lib/safety");
+    for (const t of ["hi", "Hiii!", "হ্যালো ভাই", "আসসালামু আলাইকুম", "Assalamu alaikum", "slm", "👋", "আছেন?", "good morning"]) expect(isGreeting(t), t).toBe(true);
+    for (const t of ["২৮", "hi amar boyos 28", "ঢাকা", "হ্যাঁ", "আমার নাম রহিম", "নম্বর দিন"]) expect(isGreeting(t), t).toBe(false);
+  });
+  it("a greeting mid-profile gets the next unanswered question at once, without the agent", async () => {
+    await makeUser(P, "male", { income_range: "20k_40k", height_cm: 168 }, { profileComplete: false });
+    await db().delete(schema.profileAnswers).where(eq(schema.profileAnswers.questionKey, "skin_color"));
+    expect(await greet(P, "আসসালামু আলাইকুম")).toBe("done");
+    const [skin] = await db().select().from(schema.questions).where(eq(schema.questions.key, "skin_color"));
+    const text = (await outbound(P)).at(-1)!;
+    expect(text).toContain("আবার স্বাগতম");
+    expect(text).toContain(skin!.bengaliText);
+  });
+  it("an answer mid-profile still goes to the agent, which is told the next question", async () => {
+    await makeUser(P, "male", { income_range: "20k_40k", height_cm: 168 }, { profileComplete: false });
+    await db().delete(schema.profileAnswers).where(eq(schema.profileAnswers.questionKey, "beauty_rating"));
+    expect(await greet(P, "৭")).toBe("agent");
+    const { buildContext } = await import("@/lib/conversation/context");
+    expect((await buildContext(P, crypto.randomUUID(), "৭")).context.next_question?.key).toBe("beauty_rating");
+  });
+  it("a greeting at the contact steps repeats that step's question", async () => {
+    await makeUser(P, "male", {}, { contactHasWhatsapp: null });
+    expect(await greet(P)).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("WhatsApp");
+  });
+  it("after the profile: a question from the other side, then an unopened offer", async () => {
+    const { askOtherParty, getMatch } = await import("@/lib/matches");
+    const { makeMatch } = await import("./helpers");
+    const OTHER = "+8801711000602";
+    await makeUser(P, "female"); await makeUser(OTHER, "male");
+    const m = await makeMatch(OTHER, P, "both_interested");
+    await askOtherParty(OTHER, m.id, "উনি কি চাকরি করতে চান?");
+    expect(await greet(P)).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("চাকরি করতে চান");
+
+    const THIRD = "+8801711000603";
+    await makeUser(THIRD, "female");
+    const offered = await makeMatch(THIRD, OTHER, "offered_to_a");
+    expect((await getMatch(offered.id))!.state).toBe("offered_to_a");
+    expect(await greet(THIRD, "হ্যালো")).toBe("done");
+    expect((await outbound(THIRD)).at(-1)).toContain("বিস্তারিত জানতে চান");
+  });
+  it("with nothing waiting, a greeting is just a message for the agent", async () => {
+    await makeUser(P, "male");
+    expect(await greet(P)).toBe("agent");
+  });
+});
