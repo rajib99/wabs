@@ -59,8 +59,8 @@ describe("contact number comes last", () => {
     expect(await preflight(m.id)).toBe("done");
     expect((await db().select().from(schema.users).where(eq(schema.users.phone, P)))[0]!.contactHasWhatsapp).toBe(true);
     expect((await outbound(P)).at(-1)).toContain("এক বা একাধিক ছবি");
-    expect(await preflight((await inbound(P, "হ্যাঁ")).id)).toBe("done");
-    expect((await outbound(P)).at(-2)).toContain("প্রোফাইল সম্পূর্ণ"); // then the new-proposal alert request
+    expect(await preflight((await inbound(P, "না")).id)).toBe("done"); // no photo now
+    expect((await outbound(P)).join("\n")).toContain("প্রোফাইল সম্পূর্ণ");
   });
 });
 
@@ -126,18 +126,39 @@ describe("the profile photo", () => {
     for (const t of ["ছবি দেব না", "আমি ছবি দিতে চাই না", "chobi dibo na", "no photo", "photo share korbo na", "I won't share my photo"]) expect(isPhotoRefusal(t), t).toBe(true);
     for (const t of ["না", "হ্যাঁ", "পরে ছবি দেব", "ছবি পাঠাচ্ছি", "no", "ok"]) expect(isPhotoRefusal(t), t).toBe(false);
   });
-  it("answering yes/no without sending a photo finishes onboarding but says the photo is still missing", async () => {
+  it("without a photo, 'later' finishes onboarding; a greeting later asks for the photo again", async () => {
     await atPhotoStep();
-    expect(await say("হ্যাঁ")).toBe("done");
+    expect(await say("পরে দেব")).toBe("done");
     const u = await me();
-    expect(u).toMatchObject({ photoStepDone: true, photoShareConsent: true, photoDeclined: false });
+    expect(u).toMatchObject({ photoStepDone: true, photoShareConsent: null, photoDeclined: false });
     expect(u.photoRemindedAt).toBeTruthy();
-    const all = (await outbound(P)).join("\n");
-    expect(all).toContain("প্রোফাইল সম্পূর্ণ");
-    expect(all).toContain("এখনো কোনো ছবি নেই");
-    // Later, a greeting with nothing else waiting asks for the photo again.
+    expect((await outbound(P)).join("\n")).toContain("প্রোফাইল সম্পূর্ণ");
     expect(await say("hi")).toBe("done");
     expect((await outbound(P)).at(-1)).toContain("এখনো কোনো ছবি নেই");
+  });
+  it("a photo sent at the step is acknowledged with the consent question; the answer finishes onboarding", async () => {
+    await atPhotoStep();
+    const { handleImage } = await import("@/lib/conversation/pipeline");
+    const img = await inbound(P, "", "image", { mediaKey: "t/step.jpg", mediaMime: "image/jpeg" });
+    await handleImage(img.id);
+    const ack = (await outbound(P)).at(-1)!;
+    expect(ack).toContain("পেয়েছি");
+    expect(ack).toContain("দেখাতে পারি");
+    expect(await say("হ্যাঁ")).toBe("done");
+    expect(await me()).toMatchObject({ photoStepDone: true, photoShareConsent: true });
+  });
+  it("a photo sent after onboarding is followed by the consent question, which needs an explicit yes", async () => {
+    await makeUser(P, "male", {}, { photoShareConsent: null });
+    setAiForTests({ embedder: new MockEmbedder() });
+    await db().insert(schema.photos).values({ phone: P, r2Key: "t/late.jpg" });
+    const m = await inbound(P, "হ্যাঁ");
+    const res = await runAgentTurn(P, m.id, "হ্যাঁ"); // the mock answers "is this your photo?" with confirm_profile_photo
+    await sendQueued(res.replyKey, {});
+    expect((await outbound(P)).at(-1)).toContain("দেখাতে পারি");
+    const { setPhotoConsent } = await import("@/lib/photos");
+    expect(await setPhotoConsent(P, true, "পরে দেখি")).toMatchObject({ ok: false });
+    expect(await setPhotoConsent(P, true, "হ্যাঁ দেখাতে পারেন")).toMatchObject({ ok: true });
+    expect((await me()).photoShareConsent).toBe(true);
   });
   it("someone who already sent a photo is asked only who may see it, and is not reminded", async () => {
     await atPhotoStep(); await addPhoto();
@@ -146,6 +167,7 @@ describe("the profile photo", () => {
     expect(q).toContain("আগেই পেয়েছি");
     expect(q).not.toContain("এক বা একাধিক ছবি");
     await say("না");
+    expect((await me()).photoShareConsent).toBe(false);
     expect((await outbound(P)).join("\n")).not.toContain("এখনো কোনো ছবি নেই");
     expect(await say("hi")).toBe("agent");
   });

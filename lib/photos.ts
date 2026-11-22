@@ -55,6 +55,13 @@ export async function photoReminder(phone: string): Promise<string> {
   return msg("photo_reminder");
 }
 
+/** Who may see their photo, answered after onboarding. Like any photo release, a yes must be explicit in this message. */
+export async function setPhotoConsent(phone: string, allow: boolean, userText: string) {
+  if (allow && !isExplicitYes(userText)) return { ok: false as const, error: "explicit yes is required: ask them to answer yes or no" };
+  await db().update(users).set({ photoShareConsent: allow, updatedAt: new Date() }).where(eq(users.phone, phone));
+  return { ok: true as const, note: allow ? "Saved: proposals that ask may see their photo." : "Saved: they will be asked each time someone wants to see it." };
+}
+
 /** The person said plainly they will not share a photo: no more reminders. */
 export async function declinePhoto(phone: string) {
   await db().update(users).set({ photoDeclined: true, photoStepDone: true, updatedAt: new Date() }).where(eq(users.phone, phone));
@@ -78,6 +85,11 @@ export async function confirmProfilePhoto(phone: string, isMine: boolean) {
     await d.update(photos).set({ ownerConfirmedAt: new Date() }).where(eq(photos.id, photo.id));
     // Sending a photo after all overrides an earlier "no photo".
     await d.update(users).set({ photoDeclined: false }).where(eq(users.phone, phone));
+    // Sent after onboarding, with who-may-see-it never answered: that question comes now, after the photo.
+    const [u] = await d.select({ consent: users.photoShareConsent, stepDone: users.photoStepDone }).from(users).where(eq(users.phone, phone));
+    if (u?.stepDone && u.consent == null) {
+      return { ok: true as const, consentNeeded: true, note: "Saved as their profile photo. The system adds the question of who may see it; do not ask it yourself." };
+    }
     return { ok: true as const, note: "Saved as their profile photo." };
   }
   await getStorage().delete(photo.r2Key);

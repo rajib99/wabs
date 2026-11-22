@@ -99,6 +99,13 @@
       "when": 1795343750108,
       "tag": "0013_photo_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795345509375,
+      "tag": "0014_income_and_photo_steps",
+      "breakpoints": true
     }
   ]
 }

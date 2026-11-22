@@ -276,23 +276,37 @@ describe("contact number step", () => {
     expect(sends().at(-1).message.text).toContain("এক বা একাধিক ছবি");
     expect(sentEvents().some((e) => e.name === "profile/updated" && e.data.phone === KEY)).toBe(true);
   });
-  it("a clear yes at the photo step records advance consent and ends onboarding", async () => {
+  const withPhoto = () => db().insert(schema.photos).values({ phone: KEY, r2Key: "t/k.jpg", ownerConfirmedAt: new Date() });
+  it("the photo request asks only for photos, not who may see them", async () => {
+    const { contactQuestion } = await import("@/lib/conversation/contact");
+    const q = await contactQuestion("photo", { phone: KEY, contactPhone: null });
+    expect(q).toContain("এক বা একাধিক ছবি");
+    expect(q).not.toContain("দেখাতে পারি");
+  });
+  it("without a photo: yes waits for it, later finishes onboarding and the reminders take over", async () => {
     await answeredAll({ contactPhone: "+8801712345678", contactPhoneVerified: true, contactHasWhatsapp: true });
     expect(await step("হ্যাঁ")).toBe("done");
-    expect(await user()).toMatchObject({ photoStepDone: true, photoShareConsent: true });
+    expect(await user()).toMatchObject({ photoStepDone: false, photoShareConsent: null });
+    expect(sends().at(-1).message.text).toContain("পাঠিয়ে দিন");
+    expect(await step("পরে দেব")).toBe("done");
+    expect(await user()).toMatchObject({ photoStepDone: true, photoShareConsent: null, photoDeclined: false });
     expect(sends().at(-2).message.text).toContain("প্রোফাইল সম্পূর্ণ");
     // Onboarding done: the natural pause to ask for a new-proposal alert.
     expect(sends().at(-1).message.attachment.payload).toMatchObject({ template_type: "one_time_notif_req", payload: "OTN:new_proposal" });
   });
-  it("a no at the photo step keeps the per-request question", async () => {
+  it("with a photo in: a clear yes records advance consent, a no keeps the per-request question", async () => {
     await answeredAll({ contactPhone: "+8801712345678", contactPhoneVerified: true, contactHasWhatsapp: true });
+    await withPhoto();
+    expect(await step("হ্যাঁ")).toBe("done");
+    expect(await user()).toMatchObject({ photoStepDone: true, photoShareConsent: true });
+    await db().update(schema.users).set({ photoStepDone: false, photoShareConsent: null }).where(eq(schema.users.phone, KEY));
     await step("না");
     expect(await user()).toMatchObject({ photoStepDone: true, photoShareConsent: false });
   });
   it("an unclear photo answer asks again; a question goes to the agent", async () => {
     await answeredAll({ contactPhone: "+8801712345678", contactPhoneVerified: true, contactHasWhatsapp: true });
-    expect(await step("পরে দেখি")).toBe("done");
-    expect(sends().at(-1).message.text).toContain("\"হ্যাঁ\" বা \"না\"");
+    expect(await step("দেখি")).toBe("done");
+    expect(sends().at(-1).message.text).toContain("এখানে পাঠিয়ে দিন");
     expect(await step("ছবি কে কে দেখবে?")).toBe("agent");
     expect(await user()).toMatchObject({ photoStepDone: false, photoShareConsent: null });
   });

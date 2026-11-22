@@ -328,10 +328,14 @@ async function contactStepReply(
  * (as for any photo release); no LLM reading counts. "No" keeps the per-request question. Photos themselves arrive
  * as images and are handled by handleImage.
  */
+/**
+ * The photo step, in two parts: first the photos, then (once one has arrived) who may see them. Photos themselves
+ * arrive as images and are handled by handleImage, whose reply asks the consent question.
+ */
 async function photoStepReply(m: typeof messages.$inferSelect, user: typeof users.$inferSelect, gateKey: string): Promise<boolean> {
   const phone = m.phone;
   const text = m.rawText ?? "";
-  // "I will not share a photo" ends the step and the reminders. It is not the same as "না" to who may see it.
+  // "I will not share a photo" ends the step and the reminders.
   if (isPhotoRefusal(text)) {
     await declinePhoto(phone);
     await db().update(users).set({ photoShareConsent: false }).where(eq(users.phone, phone));
@@ -339,16 +343,34 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
     return true;
   }
   const yesNo = parseYesNo(text);
-  const answer = yesNo === "no" ? "no" : yesNo === "yes" || isExplicitYes(text) ? "yes" : "unclear";
-  if (answer === "unclear") {
+  const later = /পরে|এখন\s*না|এখন\s*নেই|pore|later|not\s*now|ekhon\s*na/i.test(text);
+
+  if (!(await hasAnyPhoto(phone))) {
+    // No photo yet. "Yes" means they are about to send one; "no" or "later" finishes, and reminders follow.
+    if (later || yesNo === "no") {
+      await db().update(users).set({ photoStepDone: true, updatedAt: new Date() }).where(eq(users.phone, phone));
+      await photoReminder(phone); // counts as this period's reminder
+      await finishOnboarding(phone, user, [await msg("photo_later_ack")], gateKey);
+      return true;
+    }
+    if (yesNo === "yes" || isExplicitYes(text)) {
+      await sendToUser(phone, await msg("photo_send_waiting"), { dedupeKey: gateKey, deferOnFailure: true });
+      return true;
+    }
     if (text.trim().split(/\s+/).length > 3 || text.includes("?")) return false; // a sentence or a question: the agent answers and asks again
     await sendToUser(phone, await msg("photo_step_retry"), { dedupeKey: gateKey, deferOnFailure: true });
     return true;
   }
+
+  // A photo is in: the answer is about who may see it. A yes must be explicit.
+  const answer = yesNo === "no" ? "no" : yesNo === "yes" || isExplicitYes(text) ? "yes" : "unclear";
+  if (answer === "unclear") {
+    if (text.trim().split(/\s+/).length > 3 || text.includes("?")) return false;
+    await sendToUser(phone, await msg("photo_consent_question"), { dedupeKey: gateKey, deferOnFailure: true });
+    return true;
+  }
   await db().update(users).set({ photoStepDone: true, photoShareConsent: answer === "yes", updatedAt: new Date() }).where(eq(users.phone, phone));
-  // Answering who may see it is not sending one: without a photo, say so now and keep asking later.
-  const extra = (await hasAnyPhoto(phone)) ? [] : [await photoReminder(phone)];
-  await finishOnboarding(phone, user, extra, gateKey);
+  await finishOnboarding(phone, user, [], gateKey);
   return true;
 }
 

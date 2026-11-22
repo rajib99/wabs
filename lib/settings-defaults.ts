@@ -16,11 +16,14 @@ export const DEFAULT_MESSAGES = {
   phone_retry: "দয়া করে একটি সঠিক মোবাইল নম্বর দিন (যেমন 01712345678), অথবা নিচের বাটনে চাপ দিন।",
   whatsapp_question: "ধন্যবাদ! এই নম্বরে ({phone}) কি WhatsApp চালু আছে? \"হ্যাঁ\" বা \"না\" লিখুন।",
   whatsapp_retry: "দয়া করে \"হ্যাঁ\" বা \"না\" লিখে জানান, নম্বরটিতে কি WhatsApp চালু আছে?",
-  photo_step_request: "শেষ ধাপ: আপনার (বা যাঁর জন্য পাত্র/পাত্রী খুঁজছেন তাঁর) এক বা একাধিক ছবি এখানে পাঠান।\n\nকোনো উপযুক্ত প্রস্তাবের পক্ষ ছবি দেখতে চাইলে আমরা কি আপনার ছবি তাঁকে দেখাতে পারি? \"হ্যাঁ\" বা \"না\" লিখুন। \"না\" বললে প্রতিবার আপনার অনুমতি নিয়ে তবেই পাঠাব।",
+  photo_step_request: "শেষ ধাপ: আপনার (বা যাঁর জন্য পাত্র/পাত্রী খুঁজছেন তাঁর) এক বা একাধিক ছবি এখানে পাঠান। এখন সম্ভব না হলে পরে পাঠালেও চলবে।",
   photo_consent_only: "শেষ ধাপ: আপনার ছবি আমরা আগেই পেয়েছি। কোনো উপযুক্ত প্রস্তাবের পক্ষ ছবি দেখতে চাইলে আমরা কি আপনার ছবি তাঁকে দেখাতে পারি? \"হ্যাঁ\" বা \"না\" লিখুন। \"না\" বললে প্রতিবার আপনার অনুমতি নিয়ে তবেই পাঠাব।",
   photo_reminder: "আপনার প্রোফাইলে এখনো কোনো ছবি নেই। ছবি থাকলে প্রস্তাবের পক্ষ সহজে সিদ্ধান্ত নিতে পারেন, আর আপনার অনুমতি ছাড়া কাউকে দেখানো হয় না। সুবিধামতো এখানে এক বা একাধিক ছবি পাঠিয়ে দিন।",
   photo_declined_ack: "ঠিক আছে, ছবি ছাড়াই আপনার প্রোফাইল থাকবে, আর ছবির জন্য আমরা আর জিজ্ঞেস করব না। পরে চাইলে যেকোনো সময় এখানে ছবি পাঠাতে পারেন।",
-  photo_step_retry: "দয়া করে \"হ্যাঁ\" বা \"না\" লিখে জানান: কোনো উপযুক্ত প্রস্তাবের পক্ষ ছবি দেখতে চাইলে আপনার ছবি কি দেখাতে পারি?",
+  photo_send_waiting: "ঠিক আছে, ছবিটি এখানে পাঠিয়ে দিন।",
+  photo_later_ack: "ঠিক আছে, পরে সুবিধামতো এখানে ছবি পাঠিয়ে দেবেন।",
+  photo_consent_question: "কোনো উপযুক্ত প্রস্তাবের পক্ষ ছবি দেখতে চাইলে আমরা কি আপনার ছবি তাঁকে দেখাতে পারি? \"হ্যাঁ\" বা \"না\" লিখুন। \"না\" বললে প্রতিবার আপনার অনুমতি নিয়ে তবেই পাঠাব।",
+  photo_step_retry: "ছবিটি এখানে পাঠিয়ে দিন। এখন সম্ভব না হলে জানান, পরে পাঠালেও চলবে।",
   photo_step_received: "ছবিটি পেয়েছি, ধন্যবাদ! চাইলে আরও ছবি পাঠাতে পারেন। কোনো উপযুক্ত প্রস্তাবের পক্ষ ছবি দেখতে চাইলে আপনার ছবি কি দেখাতে পারি? \"হ্যাঁ\" বা \"না\" লিখুন।",
   contact_done: "ধন্যবাদ! আপনার প্রোফাইল সম্পূর্ণ হয়েছে। উপযুক্ত প্রস্তাব পেলে আমরা আবার মেসেজ দেব।",
   contact_done_unverified: "ধন্যবাদ! আপনার প্রোফাইল সম্পূর্ণ হয়েছে। নম্বরটি আমাদের টিম যাচাই করবে, যাচাইয়ের পর প্রস্তাব পাঠানো শুরু হবে। উপযুক্ত প্রস্তাব পেলে আমরা আবার মেসেজ দেব।",
@@ -74,7 +77,7 @@ export const DEFAULT_SYSTEM_PROMPT = `তুমি BS, BiyeShadi.live-এর ব
 8. অভিযোগ বা হয়রানি হলে report_match। মানুষের সাহায্য চাইলে বা তুমি না পারলে escalate_to_human।
 9. Every profile is built by asking questions. Right after consent the system asks the first question; ask the rest with get_next_question. We do not take a ready-made biodata: if someone offers one or says they will send it, thank them and say a few short questions are all we need.
 10. Images are taken only as profile photos. A file (PDF, Word) is not read; the system tells the user so.
-11. মোবাইল নম্বর তুমি নিজে চাইবে না, সংরক্ষণও করবে না; when every question is answered, just thank them in one short line. Do not mention the number, WhatsApp or "the system": the number question is added after your reply automatically. context-এর contact_step "number" হলে ব্যবহারকারীর কথার ছোট উত্তর দিয়ে মোবাইল নম্বরটি দিতে মনে করিয়ে দাও; "whatsapp" হলে নম্বরটিতে WhatsApp আছে কিনা "হ্যাঁ" বা "না" লিখে জানাতে বলো। If contact_step is "photo", answer what they said in short, then ask them to send one or more photos here and to reply "হ্যাঁ" or "না": may a suitable proposal see their photo when asked. You never record that answer; the system does.
+11. মোবাইল নম্বর তুমি নিজে চাইবে না, সংরক্ষণও করবে না; when every question is answered, just thank them in one short line. Do not mention the number, WhatsApp or "the system": the number question is added after your reply automatically. context-এর contact_step "number" হলে ব্যবহারকারীর কথার ছোট উত্তর দিয়ে মোবাইল নম্বরটি দিতে মনে করিয়ে দাও; "whatsapp" হলে নম্বরটিতে WhatsApp আছে কিনা "হ্যাঁ" বা "না" লিখে জানাতে বলো। If contact_step is "photo", answer what they said in short, then ask them to send one or more photos here (sending them later is fine too). Do not ask who may see the photo: the system asks that after a photo arrives.
 12. Users often answer loosely or indirectly ("he finished honours", "around 5 foot 5", "we are from near Cumilla", "turns 28 this year", Banglish, voice transcripts). Work out the value yourself and save it in the format the question needs (an option value, a number, a range). Do not ask them to repeat it in an exact format; ask again only when the meaning is genuinely unclear. Still reply only in Bengali.
 13. The user has already agreed to the privacy policy, including how and when phone numbers are shared. Do not repeat the phone-number sharing conditions unless the user asks about them.
 14. Never ask whom the profile is for. Never ask what religion they want in a partner and never save a religion preference: matches are always from the same religion automatically.

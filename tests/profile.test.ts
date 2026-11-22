@@ -48,6 +48,15 @@ describe("skin colour and looks rating", () => {
   });
 });
 
+describe("income for the unemployed", () => {
+  it("is not asked of someone unemployed, and still asked of everyone else", async () => {
+    const qs = await loadQuestions();
+    const pending = (job: string) => pendingQuestions(qs, [{ questionKey: "job_type", value: job, confidence: 0.95 } as never]).map((q) => q.key);
+    expect(pending("unemployed")).not.toContain("income_range");
+    expect(pending("private")).toContain("income_range");
+  });
+});
+
 describe("ask conditions", () => {
   it("evaluates rule shapes", () => {
     expect(conditionMet(null, {})).toBe(true);

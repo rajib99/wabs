@@ -90,6 +90,7 @@ function firstRound(text: string, ctx: AgentContext, lastAssistant: string): Cal
   if (ctx.pending_photo_confirmations > 0 && (yes || no)) return [{ name: "confirm_profile_photo", args: { is_profile_photo: yes } }];
   const photoReq = ctx.pending_photo_requests[0];
   if (photoReq && (yes || no)) return [{ name: "respond_to_photo_request", args: { request_id: photoReq.request_id, allow: yes } }];
+  if (ctx.photo_consent_needed && lastAssistant.includes("দেখাতে পারি") && (yes || no)) return [{ name: "set_photo_consent", args: { allow: yes } }];
 
   const payable = ctx.active_matches.find((m) => m.payment_open);
   const last4 = (t.match(/01\d{9}/)?.[0] ?? t.match(/\b\d{4}\b/)?.[0])?.slice(-4);

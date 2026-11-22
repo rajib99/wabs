@@ -4,9 +4,9 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { cardFields, matchCardText, matchesSentCount, otherParty, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { PAYABLE_STATES, paymentInfo, pendingPaymentsForUser } from "@/lib/payments";
-import { hasAnyPhoto } from "@/lib/photos";
+import { approvedPhoto, hasAnyPhoto } from "@/lib/photos";
 import { toBengaliDigits } from "@/lib/text";
-import { CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
+import { answersToValues, conditionMet, CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
 import { type ContactStep, pendingContactStep } from "./contact";
 
 const { messages, preferences, photos, photoRequests } = schema;
@@ -33,6 +33,8 @@ export type AgentContext = {
   pending_photo_confirmations: number;
   /** "sent": they have a photo; "none": no photo yet (the system reminds them); "declined": they refused, do not ask. */
   profile_photo: "sent" | "none" | "declined";
+  /** They have a photo but never said who may see it: their yes/no goes to set_photo_consent. */
+  photo_consent_needed: boolean;
   payments: { match_id: string; status: string; amount: number; note: string | null }[];
   payment_info: { amount: number; bkash_number: string } | null;
   similar_past_messages: string[];
@@ -114,7 +116,8 @@ export async function buildContext(phone: string, messageId: string, text: strin
     profile_complete: !!user?.profileComplete,
     contact_step: pendingContactStep(user),
     preferences: prefs.map((p) => ({ field: p.field, operator: p.operator, value: p.value, is_dealbreaker: p.isDealbreaker })),
-    questions: questions.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: isSettled(byKey.get(q.key)) })),
+    // Only the questions that apply to this person: an unemployed person is never asked about income.
+    questions: questions.filter((q) => conditionMet(q.askCondition, answersToValues(answers))).map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: isSettled(byKey.get(q.key)) })),
     to_confirm: answers.filter((a) => a.confidence < CONFIDENT && !a.confirmAskedAt).map((a) => ({ question_key: a.questionKey, value: a.value })),
     active_matches: activeMatches,
     next_question: nextQuestion ? { key: nextQuestion.key, text: nextQuestion.bengaliText } : null,
@@ -126,6 +129,7 @@ export async function buildContext(phone: string, messageId: string, text: strin
     })),
     pending_photo_confirmations: unconfirmed?.n ?? 0,
     profile_photo: (await hasAnyPhoto(phone)) ? "sent" : user?.photoDeclined ? "declined" : "none",
+    photo_consent_needed: !!user?.photoStepDone && user.photoShareConsent == null && !!(await approvedPhoto(phone)),
     payments: payments.map((p) => ({ match_id: p.matchId, status: p.status, amount: p.amount, note: p.note })),
     payment_info: activeMatches.some((m) => m.payment_open) ? await paymentInfo() : null,
     similar_past_messages: await similarMessages(phone, text, ids),

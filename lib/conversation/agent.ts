@@ -103,6 +103,8 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     finalText = `${finalText}\n\n${await contactQuestion(contactStep, me!)}`;
   } else if (turn.profileCompleted) {
     finalText = [finalText, ...(await completionNotes(phone))].join("\n\n");
+  } else if (turn.photoConsentAsk) {
+    finalText = `${finalText}\n\n${await msg("photo_consent_question")}`;
   } else if (!contactStep && me && !turn.photoAsked && (await photoReminderDue(me))) {
     // No photo yet and no refusal: a short reminder now and then, never more than once per photo_reminder_hours.
     finalText = `${finalText}\n\n${await photoReminder(phone)}`;
