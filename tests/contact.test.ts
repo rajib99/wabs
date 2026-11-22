@@ -110,7 +110,68 @@ describe("picking up where they left off", () => {
     expect((await outbound(THIRD)).at(-1)).toContain("বিস্তারিত জানতে চান");
   });
   it("with nothing waiting, a greeting is just a message for the agent", async () => {
-    await makeUser(P, "male");
+    await makeUser(P, "male", {}, { photoDeclined: true });
     expect(await greet(P)).toBe("agent");
+  });
+});
+
+describe("the profile photo", () => {
+  const atPhotoStep = () => makeUser(P, "male", {}, { photoStepDone: false });
+  const say = async (text: string) => preflight((await inbound(P, text)).id);
+  const me = async () => (await db().select().from(schema.users).where(eq(schema.users.phone, P)))[0]!;
+  const addPhoto = async () => db().insert(schema.photos).values({ phone: P, r2Key: "t/p.jpg", ownerConfirmedAt: new Date() });
+
+  it("tells a refusal to share any photo apart from 'no' to who may see it", async () => {
+    const { isPhotoRefusal } = await import("@/lib/photos");
+    for (const t of ["ছবি দেব না", "আমি ছবি দিতে চাই না", "chobi dibo na", "no photo", "photo share korbo na", "I won't share my photo"]) expect(isPhotoRefusal(t), t).toBe(true);
+    for (const t of ["না", "হ্যাঁ", "পরে ছবি দেব", "ছবি পাঠাচ্ছি", "no", "ok"]) expect(isPhotoRefusal(t), t).toBe(false);
+  });
+  it("answering yes/no without sending a photo finishes onboarding but says the photo is still missing", async () => {
+    await atPhotoStep();
+    expect(await say("হ্যাঁ")).toBe("done");
+    const u = await me();
+    expect(u).toMatchObject({ photoStepDone: true, photoShareConsent: true, photoDeclined: false });
+    expect(u.photoRemindedAt).toBeTruthy();
+    const all = (await outbound(P)).join("\n");
+    expect(all).toContain("প্রোফাইল সম্পূর্ণ");
+    expect(all).toContain("এখনো কোনো ছবি নেই");
+    // Later, a greeting with nothing else waiting asks for the photo again.
+    expect(await say("hi")).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("এখনো কোনো ছবি নেই");
+  });
+  it("someone who already sent a photo is asked only who may see it, and is not reminded", async () => {
+    await atPhotoStep(); await addPhoto();
+    const { contactQuestion } = await import("@/lib/conversation/contact");
+    const q = await contactQuestion("photo", await me());
+    expect(q).toContain("আগেই পেয়েছি");
+    expect(q).not.toContain("এক বা একাধিক ছবি");
+    await say("না");
+    expect((await outbound(P)).join("\n")).not.toContain("এখনো কোনো ছবি নেই");
+    expect(await say("hi")).toBe("agent");
+  });
+  it("a plain refusal stops the reminders for good, until they send a photo after all", async () => {
+    await atPhotoStep();
+    expect(await say("ছবি দেব না")).toBe("done");
+    expect(await me()).toMatchObject({ photoDeclined: true, photoStepDone: true, photoShareConsent: false });
+    expect((await outbound(P)).join("\n")).toContain("আর জিজ্ঞেস করব না");
+    expect(await say("hi")).toBe("agent"); // no reminder
+    await db().insert(schema.photos).values({ phone: P, r2Key: "t/q.jpg" });
+    const { confirmProfilePhoto } = await import("@/lib/photos");
+    await confirmProfilePhoto(P, true);
+    expect((await me()).photoDeclined).toBe(false);
+  });
+  it("in normal chat the reminder is added at most once per photo_reminder_hours", async () => {
+    await makeUser(P, "male");
+    setAiForTests({ embedder: new MockEmbedder() });
+    const turn = async () => {
+      const m = await inbound(P, "ধন্যবাদ");
+      const res = await runAgentTurn(P, m.id, "ধন্যবাদ");
+      await sendQueued(res.replyKey, {});
+      return (await outbound(P)).at(-1)!;
+    };
+    expect(await turn()).toContain("এখনো কোনো ছবি নেই");
+    expect(await turn()).not.toContain("এখনো কোনো ছবি নেই");
+    await db().update(schema.users).set({ photoRemindedAt: new Date(Date.now() - 25 * 3600_000) }).where(eq(schema.users.phone, P));
+    expect(await turn()).toContain("এখনো কোনো ছবি নেই");
   });
 });

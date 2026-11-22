@@ -9,7 +9,7 @@ import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches"
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
 import { getNextQuestion } from "@/lib/profile";
 import { getSetting, msg } from "@/lib/settings";
-import { isExplicitYes } from "@/lib/photos";
+import { declinePhoto, hasAnyPhoto, isExplicitYes, isPhotoRefusal, needsPhotoReminder, photoReminder } from "@/lib/photos";
 import { optimizeImage } from "@/lib/image";
 import { getStorage } from "@/lib/storage";
 import { normalizeWalletNumber, toAsciiDigits } from "@/lib/text";
@@ -160,11 +160,12 @@ export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ t
     if (next) return { text: next.bengaliText, requestPhone: false };
   }
   const step = pendingContactStep(user);
-  if (step) return { text: await contactQuestion(step, user.contactPhone), requestPhone: step === "number" };
+  if (step) return { text: await contactQuestion(step, user), requestPhone: step === "number" };
   const [question] = await questionsFor(phone);
   if (question) return { text: await msg("match_question_to_owner", { question: question.question }), requestPhone: false };
   const offered = (await visibleMatches(phone)).find((m) => stepFor(m, phone) === "offered");
   if (offered) return { text: await offerText(offered, phone), requestPhone: false };
+  if (await needsPhotoReminder(user)) return { text: await photoReminder(phone), requestPhone: false };
   return null;
 }
 
@@ -300,7 +301,7 @@ async function contactStepReply(
     if (!shared) {
       await d.insert(schema.escalations).values({ phone, kind: "verify_phone", reason: `যোগাযোগ নম্বর যাচাই করুন (ফোন করে নিশ্চিত হন): ${contactPhone}` });
     }
-    await sendToUser(phone, await contactQuestion("whatsapp", contactPhone), { dedupeKey: gateKey, deferOnFailure: true });
+    await sendToUser(phone, await contactQuestion("whatsapp", { phone, contactPhone }), { dedupeKey: gateKey, deferOnFailure: true });
     return true;
   }
 
@@ -308,7 +309,7 @@ async function contactStepReply(
 
   let answer = parseYesNo(text);
   if (answer === "unclear" && !text.includes("?")) {
-    answer = await interpretGateReply("whatsapp", await contactQuestion("whatsapp", user.contactPhone), text);
+    answer = await interpretGateReply("whatsapp", await contactQuestion("whatsapp", user), text);
   }
   if (answer === "unclear") {
     if (text.trim().split(/\s+/).length > 3) return false; // a sentence: let the agent answer and ask again
@@ -316,7 +317,7 @@ async function contactStepReply(
     return true;
   }
   await d.update(users).set({ contactHasWhatsapp: answer === "yes", updatedAt: new Date() }).where(eq(users.phone, phone));
-  await sendToUser(phone, await contactQuestion("photo", null), { dedupeKey: gateKey, deferOnFailure: true });
+  await sendToUser(phone, await contactQuestion("photo", user), { dedupeKey: gateKey, deferOnFailure: true });
   // Matching skipped this person while the number was missing; start it now. Photos are not needed for it.
   if (user.contactPhoneVerified) await inngest.send({ id: `contact-${m.id}`, name: "profile/updated", data: { phone } });
   return true;
@@ -330,6 +331,13 @@ async function contactStepReply(
 async function photoStepReply(m: typeof messages.$inferSelect, user: typeof users.$inferSelect, gateKey: string): Promise<boolean> {
   const phone = m.phone;
   const text = m.rawText ?? "";
+  // "I will not share a photo" ends the step and the reminders. It is not the same as "না" to who may see it.
+  if (isPhotoRefusal(text)) {
+    await declinePhoto(phone);
+    await db().update(users).set({ photoShareConsent: false }).where(eq(users.phone, phone));
+    await finishOnboarding(phone, user, [await msg("photo_declined_ack")], gateKey);
+    return true;
+  }
   const yesNo = parseYesNo(text);
   const answer = yesNo === "no" ? "no" : yesNo === "yes" || isExplicitYes(text) ? "yes" : "unclear";
   if (answer === "unclear") {
@@ -338,8 +346,14 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
     return true;
   }
   await db().update(users).set({ photoStepDone: true, photoShareConsent: answer === "yes", updatedAt: new Date() }).where(eq(users.phone, phone));
-  const done = await msg(user.contactPhoneVerified ? "contact_done" : "contact_done_unverified");
-  await sendToUser(phone, [done, ...(await completionNotes(phone))].join("\n\n"), { dedupeKey: gateKey, deferOnFailure: true });
-  await askForNotifications(phone); // onboarding is done: the natural moment to ask about new-proposal alerts
+  // Answering who may see it is not sending one: without a photo, say so now and keep asking later.
+  const extra = (await hasAnyPhoto(phone)) ? [] : [await photoReminder(phone)];
+  await finishOnboarding(phone, user, extra, gateKey);
   return true;
+}
+
+async function finishOnboarding(phone: string, user: typeof users.$inferSelect, extra: string[], gateKey: string) {
+  const done = await msg(user.contactPhoneVerified ? "contact_done" : "contact_done_unverified");
+  await sendToUser(phone, [done, ...extra, ...(await completionNotes(phone))].join("\n\n"), { dedupeKey: gateKey, deferOnFailure: true });
+  await askForNotifications(phone); // onboarding is done: the natural moment to ask about new-proposal alerts
 }

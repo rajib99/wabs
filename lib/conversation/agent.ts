@@ -5,6 +5,7 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { guardReply, looksLikeInjection } from "@/lib/safety";
 import { getSetting, msg } from "@/lib/settings";
+import { needsPhotoReminder, photoReminder } from "@/lib/photos";
 import { completionNotes, contactQuestion, pendingContactStep } from "./contact";
 import { buildContext, markConfirmationsAsked } from "./context";
 import { queueText } from "./outbound";
@@ -20,6 +21,13 @@ export type TurnResult = {
 
 export const replyKey = (messageId: string) => `reply-${messageId}`;
 
+/** Missing photo, and the last reminder is older than the configured gap. */
+async function photoReminderDue(user: Parameters<typeof needsPhotoReminder>[0]): Promise<boolean> {
+  const hours = await getSetting<number>("photo_reminder_hours");
+  if (user.photoRemindedAt && Date.now() - user.photoRemindedAt.getTime() < hours * 3600_000) return false;
+  return needsPhotoReminder(user);
+}
+
 /** Runs the LLM/tool loop. Tools are idempotent, so a retried step converges on the same state. */
 export async function runAgentTurn(phone: string, messageId: string, text: string): Promise<TurnResult> {
   const key = replyKey(messageId);
@@ -33,7 +41,7 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     { role: "user", content: text },
   ];
 
-  const turn: TurnState = { phone, messageId, userText: text, profileChanged: false, profileCompleted: false, ended: null };
+  const turn: TurnState = { phone, messageId, userText: text, profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };
   const usage: LLMUsage = { promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
   const llm = getLLM();
   let invalidCalls = 0;
@@ -92,9 +100,12 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
   // All questions answered: the system itself asks for the contact number, then about WhatsApp.
   const contactStep = pendingContactStep(me);
   if (turn.profileCompleted && contactStep) {
-    finalText = `${finalText}\n\n${await contactQuestion(contactStep, me!.contactPhone)}`;
+    finalText = `${finalText}\n\n${await contactQuestion(contactStep, me!)}`;
   } else if (turn.profileCompleted) {
     finalText = [finalText, ...(await completionNotes(phone))].join("\n\n");
+  } else if (!contactStep && me && !turn.photoAsked && (await photoReminderDue(me))) {
+    // No photo yet and no refusal: a short reminder now and then, never more than once per photo_reminder_hours.
+    finalText = `${finalText}\n\n${await photoReminder(phone)}`;
   }
 
   await markConfirmationsAsked(phone, context.to_confirm.map((c) => c.question_key));

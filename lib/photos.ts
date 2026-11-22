@@ -22,6 +22,45 @@ export function isExplicitYes(text: string): boolean {
  * The photo that may be shared: confirmed by its owner as theirs and not removed by an admin. No admin approval is
  * needed first (null = never reviewed); sharing still needs the owner's yes, per request or in advance.
  */
+/**
+ * A plain refusal to share any photo at all ("ছবি দেব না", "chobi dibo na", "no photo"), as opposed to "না" to the
+ * question of who may see it. Only this stops the reminders.
+ */
+export function isPhotoRefusal(text: string): boolean {
+  const t = squeezeLatin(text);
+  const photo = String.raw`(?:ছবি|ছবিটা|ফটো|পিক|ছবি টবি|chobi|cobi|chbi|photo|foto|pic|picture|image|selfie)`;
+  const refuse = String.raw`(?:দে(?:ব|বো)\s*না|দি(?:ব|বো)\s*না|দিতে\s*চাই\s*না|দিতে\s*চাইনা|পাঠা(?:ব|বো)\s*না|পাঠাতে\s*চাই\s*না|শেয়ার\s*করব\s*না|দিব না|দেওয়া\s*যাবে\s*না|দিচ্ছি\s*না|`
+    + String.raw`d[ie]bo?\s*na|dite\s*cai\s*na|dite\s*chai\s*na|pathabo?\s*na|share\s*kor(?:bo|ob)?\s*na|won'?t\s*(?:share|send|give)|will\s*not\s*(?:share|send|give)|do\s*not\s*want|don'?t\s*want)`;
+  return new RegExp(`${photo}[^.?!।]{0,30}?${refuse}`, "u").test(t)
+    || new RegExp(`${refuse}[^.?!।]{0,20}?${photo}`, "u").test(t)
+    || /(^|\s)no\s+(?:photo|pic|picture)s?(\s|$)/.test(t);
+}
+
+/** Any photo the person has sent that is not removed, confirmed as theirs or still waiting for them to say so. */
+export async function hasAnyPhoto(phone: string): Promise<boolean> {
+  const [p] = await db().select({ id: photos.id }).from(photos)
+    .where(and(eq(photos.phone, phone), or(isNull(photos.approvedByAdmin), eq(photos.approvedByAdmin, true)))).limit(1);
+  return !!p;
+}
+
+/** Finished onboarding, has no photo, and has not refused to share one: BS should ask again now and then. */
+export async function needsPhotoReminder(user: typeof users.$inferSelect): Promise<boolean> {
+  if (user.status !== "active" || !user.profileComplete || !user.photoStepDone || user.photoDeclined) return false;
+  return !(await hasAnyPhoto(user.phone));
+}
+
+/** Records that BS just asked for a photo, and returns the reminder text. */
+export async function photoReminder(phone: string): Promise<string> {
+  await db().update(users).set({ photoRemindedAt: new Date() }).where(eq(users.phone, phone));
+  return msg("photo_reminder");
+}
+
+/** The person said plainly they will not share a photo: no more reminders. */
+export async function declinePhoto(phone: string) {
+  await db().update(users).set({ photoDeclined: true, photoStepDone: true, updatedAt: new Date() }).where(eq(users.phone, phone));
+  return { ok: true as const, note: await msg("photo_declined_ack") };
+}
+
 export const approvedPhoto = async (phone: string) => {
   const [p] = await db().select().from(photos)
     .where(and(eq(photos.phone, phone), isNotNull(photos.ownerConfirmedAt), or(isNull(photos.approvedByAdmin), eq(photos.approvedByAdmin, true))))
@@ -37,6 +76,8 @@ export async function confirmProfilePhoto(phone: string, isMine: boolean) {
   if (!photo) return { ok: false as const, error: "no photo awaiting confirmation" };
   if (isMine) {
     await d.update(photos).set({ ownerConfirmedAt: new Date() }).where(eq(photos.id, photo.id));
+    // Sending a photo after all overrides an earlier "no photo".
+    await d.update(users).set({ photoDeclined: false }).where(eq(users.phone, phone));
     return { ok: true as const, note: "Saved as their profile photo." };
   }
   await getStorage().delete(photo.r2Key);
@@ -60,7 +101,14 @@ export async function requestPhoto(requester: string, matchId: string) {
     .onConflictDoNothing().returning();
   if (!row) return { ok: true as const, note: "A photo request for this match was already made." };
   await audit(requester === match.userA ? "user_a" : "user_b", "photo.requested", "match", matchId);
-  if (!photo) return { ok: true as const, note: await msg("photo_none") };
+  if (!photo) {
+    // Someone wants to see it: the natural moment to ask the owner for a photo, unless they refused.
+    const [o] = await d.select().from(users).where(eq(users.phone, owner));
+    if (o && (await needsPhotoReminder(o))) {
+      await sendToUser(owner, await photoReminder(owner), { dedupeKey: `photoremind-${row.id}` }).catch(() => undefined);
+    }
+    return { ok: true as const, note: await msg("photo_none") };
+  }
   if (preApproved) {
     const file = await getStorage().get(photo.r2Key);
     await sendToUser(requester, await msg("photo_caption"), { image: file, mediaKey: photo.r2Key, dedupeKey: `photo-${row.id}` });

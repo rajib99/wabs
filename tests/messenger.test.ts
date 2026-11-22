@@ -336,7 +336,7 @@ describe("contact number step", () => {
 describe("takeover and menu", () => {
   it("BS stays quiet during a takeover, then announces itself when back", async () => {
     // A finished profile with its number, so nothing is waiting and the greeting goes to the agent.
-    await makeUser(KEY, "male", {}, { humanUntil: new Date(Date.now() + 3600_000), contactPhone: "+8801712345678", contactPhoneVerified: true });
+    await makeUser(KEY, "male", {}, { humanUntil: new Date(Date.now() + 3600_000), contactPhone: "+8801712345678", contactPhoneVerified: true, photoDeclined: true });
     const { preflight } = await import("@/lib/conversation/pipeline");
     const m1 = await inbound(KEY, "হ্যালো");
     expect(await preflight(m1.id)).toBe("done");

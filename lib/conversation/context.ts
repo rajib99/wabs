@@ -4,6 +4,7 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { cardFields, matchCardText, matchesSentCount, otherParty, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { PAYABLE_STATES, paymentInfo, pendingPaymentsForUser } from "@/lib/payments";
+import { hasAnyPhoto } from "@/lib/photos";
 import { toBengaliDigits } from "@/lib/text";
 import { CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
 import { type ContactStep, pendingContactStep } from "./contact";
@@ -30,6 +31,8 @@ export type AgentContext = {
   matches_sent: number;
   pending_photo_requests: { request_id: string; from_age: string; from_district: string }[];
   pending_photo_confirmations: number;
+  /** "sent": they have a photo; "none": no photo yet (the system reminds them); "declined": they refused, do not ask. */
+  profile_photo: "sent" | "none" | "declined";
   payments: { match_id: string; status: string; amount: number; note: string | null }[];
   payment_info: { amount: number; bkash_number: string } | null;
   similar_past_messages: string[];
@@ -122,6 +125,7 @@ export async function buildContext(phone: string, messageId: string, text: strin
       return { request_id: r.id, from_age: f.age, from_district: f.district };
     })),
     pending_photo_confirmations: unconfirmed?.n ?? 0,
+    profile_photo: (await hasAnyPhoto(phone)) ? "sent" : user?.photoDeclined ? "declined" : "none",
     payments: payments.map((p) => ({ match_id: p.matchId, status: p.status, amount: p.amount, note: p.note })),
     payment_info: activeMatches.some((m) => m.payment_open) ? await paymentInfo() : null,
     similar_past_messages: await similarMessages(phone, text, ids),

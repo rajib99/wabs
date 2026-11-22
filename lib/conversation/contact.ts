@@ -3,6 +3,7 @@ import { getChannel } from "@/lib/channel";
 import { db, schema } from "@/lib/db";
 import { meetsMinimumAge } from "@/lib/matching/find";
 import { answersToValues, loadAnswers } from "@/lib/profile";
+import { hasAnyPhoto } from "@/lib/photos";
 import { getSetting, msg } from "@/lib/settings";
 
 export type ContactStep = "number" | "whatsapp" | "photo" | null;
@@ -23,11 +24,14 @@ export function pendingContactStep(u: StepFields | undefined): ContactStep {
 /** +8801712345678 → 01712345678, the way people write their own number. */
 export const localPhone = (e164: string) => (e164.startsWith("+880") ? e164.slice(3) : e164);
 
-/** The question for a pending step. The number question goes out with the channel's share button. */
-export async function contactQuestion(step: Exclude<ContactStep, null>, contactPhone: string | null) {
+/**
+ * The question for a pending step. The number question goes out with the channel's share button. At the photo
+ * step, someone who already sent a photo is asked only who may see it; everyone else is asked for photos too.
+ */
+export async function contactQuestion(step: Exclude<ContactStep, null>, user: { phone: string; contactPhone: string | null }) {
   if (step === "number") return msg("phone_request");
-  if (step === "photo") return msg("photo_step_request");
-  return msg("whatsapp_question", { phone: localPhone(contactPhone ?? "") });
+  if (step === "photo") return msg((await hasAnyPhoto(user.phone)) ? "photo_consent_only" : "photo_step_request");
+  return msg("whatsapp_question", { phone: localPhone(user.contactPhone ?? "") });
 }
 
 /** Notes that belong to the end of onboarding: the 24-hour rule hint and the legal marriage age. */

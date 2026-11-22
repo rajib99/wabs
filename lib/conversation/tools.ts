@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ToolDefinition } from "@/lib/ai";
 import { answerQuestion, askOtherParty, pastMatches, requestMoreMatches, requestNumber, respondToMatch } from "@/lib/matches";
 import { submitPayment } from "@/lib/payments";
-import { confirmProfilePhoto, requestPhoto, respondToPhotoRequest } from "@/lib/photos";
+import { confirmProfilePhoto, declinePhoto, requestPhoto, respondToPhotoRequest } from "@/lib/photos";
 import { pendingQuestions, loadAnswers, loadQuestions, saveAnswer, savePreference } from "@/lib/profile";
 import { endUnderage, escalate, reportMatch } from "@/lib/safety";
 import { getSetting } from "@/lib/settings";
@@ -66,6 +66,10 @@ export const TOOL_SCHEMAS = {
     description: "The user answered a request in pending_photo_requests to share their own photo. allow=true only on an explicit yes.",
     schema: z.object({ request_id: z.string().uuid(), allow: z.boolean() }),
   },
+  decline_photo: {
+    description: "The user said plainly that they will not share any photo of themselves at all. Stops the photo reminders. Not for 'no' to who may see a photo.",
+    schema: z.object({}),
+  },
   confirm_profile_photo: {
     description: "The user answered whether the image they just sent is the profile photo.",
     schema: z.object({ is_profile_photo: z.boolean() }),
@@ -100,6 +104,8 @@ export type TurnState = {
   profileChanged: boolean;
   profileCompleted: boolean;
   ended: "underage" | null;
+  /** This turn already dealt with photos (a refusal), so no reminder is added. */
+  photoAsked: boolean;
 };
 
 export async function executeTool(name: ToolName, args: unknown, turn: TurnState): Promise<unknown> {
@@ -158,6 +164,9 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
       const a = TOOL_SCHEMAS.respond_to_photo_request.schema.parse(args);
       return respondToPhotoRequest(phone, a.request_id, a.allow, turn.userText);
     }
+    case "decline_photo":
+      turn.photoAsked = true;
+      return declinePhoto(phone);
     case "confirm_profile_photo":
       return confirmProfilePhoto(phone, TOOL_SCHEMAS.confirm_profile_photo.schema.parse(args).is_profile_photo);
     case "submit_payment": {

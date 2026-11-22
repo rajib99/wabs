@@ -38,6 +38,10 @@ export const users = pgTable("users", {
   // The last onboarding step, after WhatsApp: send photos, and say whether a proposal may see them without being asked each time.
   photoStepDone: boolean("photo_step_done").notNull().default(false),
   photoShareConsent: boolean("photo_share_consent"), // null until answered
+  // They said plainly they will not share any photo: stop asking. Cleared if they send one after all.
+  photoDeclined: boolean("photo_declined").notNull().default(false),
+  // Last time BS reminded them that their profile has no photo, so reminders stay rare.
+  photoRemindedAt: timestamp("photo_reminded_at", { withTimezone: true }),
   // Set when a number is released to this person (they are talking to someone); cleared when they ask for more matches.
   matchingPaused: boolean("matching_paused").notNull().default(false),
   // A person replied from the Page inbox: BS stays quiet for this user until then.
