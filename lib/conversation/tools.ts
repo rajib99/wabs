@@ -110,6 +110,8 @@ export type TurnState = {
   profileChanged: boolean;
   profileCompleted: boolean;
   ended: "underage" | null;
+  /** At least one profile answer reached the database this turn. */
+  answerSaved?: boolean;
   /** This turn already dealt with photos (a refusal), so no reminder is added. */
   photoAsked: boolean;
   /** A photo was just confirmed after onboarding: the reply ends with the question of who may see it. */
@@ -133,9 +135,12 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
       }
       const res = await saveAnswer({ phone, questionKey: a.question_key, value: a.value, source: a.source, confidence: a.confidence, messageId: turn.messageId, directReply: a.source === "asked" });
       if (res.ok) {
+        turn.answerSaved = true;
         turn.profileChanged ||= res.profileChanged;
         turn.profileCompleted ||= res.profileCompleted;
-        return { ok: true, stored: res.stored, profile_complete: res.profileComplete };
+        // What the database still misses, so an answer given in the same message is not forgotten.
+        const open = res.profileComplete ? [] : pendingQuestions(await loadQuestions(), await loadAnswers(phone)).slice(0, 2);
+        return { ok: true, stored: res.stored, profile_complete: res.profileComplete, still_unanswered: open.map((q) => ({ key: q.key, text: q.bengaliText })) };
       }
       return res;
     }

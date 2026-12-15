@@ -185,6 +185,87 @@ describe("the same question is not asked again and again", () => {
   });
 });
 
+describe("every answer is saved before the conversation moves on", () => {
+  /** Like a model that chats along without saving, until it is told what the database still misses. */
+  const forgetful = (onReminder: [string, unknown][], draft: string, final: string) => {
+    const reminders: string[] = [];
+    let saved = false;
+    const llm: LLMProvider = { chat: async ({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "system") {
+        reminders.push(last.content);
+        if (onReminder.length && !saved) {
+          saved = true;
+          return { content: null, toolCalls: onReminder.map(([name, args], i) => ({ id: `r${i}`, name, arguments: JSON.stringify(args) })), usage };
+        }
+      }
+      return { content: saved || last.role === "system" ? final : draft, toolCalls: [], usage };
+    } };
+    return { llm, reminders };
+  };
+  const botAsked = (rawText: string) => db().insert(schema.messages).values({ phone: FB, direction: "outbound", type: "text", rawText, status: "sent" });
+  const answer = async (key: string) => (await db().select().from(schema.profileAnswers)
+    .where(and(eq(schema.profileAnswers.phone, FB), eq(schema.profileAnswers.questionKey, key))))[0]?.value;
+
+  it("a reply that saved nothing is sent back once, and both answers are stored", async () => {
+    await newMale();
+    for (const k of ["marital_status", "district", "beauty_rating"]) await dropAnswer(FB, k);
+    await botAsked("বৈবাহিক অবস্থা কী? আর নিজের জেলা কোনটি?");
+    const { llm, reminders } = forgetful([
+      ["save_answer", { question_key: "marital_status", value: "never_married", source: "asked", confidence: 0.95 }],
+      ["save_answer", { question_key: "district", value: "rajshahi", source: "asked", confidence: 0.95 }],
+    ], "ধন্যবাদ। এখন কোথায় থাকেন?", "ধন্যবাদ। দেখতে কেমন?");
+    await turn(FB, "unmaried. Rajshahi", llm);
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]).toContain("marital_status");
+    expect(await answer("marital_status")).toBe("never_married");
+    expect(await answer("district")).toBe("rajshahi");
+    expect((await outbound(FB)).at(-1)).toBe("ধন্যবাদ। দেখতে কেমন?");
+  });
+  it("a rejected save counts as not saved", async () => {
+    await newMale(); await dropAnswer(FB, "marital_status"); await dropAnswer(FB, "height_cm");
+    await botAsked("বৈবাহিক অবস্থা কী?");
+    const replies = [
+      { content: null, toolCalls: [{ id: "a", name: "save_answer", arguments: JSON.stringify({ question_key: "marital_status", value: "unmaried", source: "asked", confidence: 0.9 }) }], usage },
+      { content: "ধন্যবাদ। উচ্চতা কত?", toolCalls: [], usage },
+      { content: null, toolCalls: [{ id: "b", name: "save_answer", arguments: JSON.stringify({ question_key: "marital_status", value: "never_married", source: "asked", confidence: 0.9 }) }], usage },
+      { content: "ধন্যবাদ। উচ্চতা কত?", toolCalls: [], usage },
+    ];
+    await turn(FB, "unmaried", { chat: async () => replies.shift()! });
+    expect(await answer("marital_status")).toBe("never_married");
+  });
+  it("saving one answer shows the model what is still missing", async () => {
+    await newMale(); await dropAnswer(FB, "marital_status"); await dropAnswer(FB, "district");
+    const { executeTool } = await import("@/lib/conversation/tools");
+    const state = { phone: FB, messageId: (await inbound(FB, "Rajshahi")).id, userText: "", profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };
+    const res = await executeTool("save_answer", { question_key: "district", value: "rajshahi", source: "asked", confidence: 0.9 }, state) as { still_unanswered: { key: string }[] };
+    expect(res.still_unanswered[0]?.key).toBe("marital_status");
+  });
+  it("never says everything is done while questions are open", async () => {
+    await newMale(); await dropAnswer(FB, "marital_status");
+    await botAsked("কেমন জীবনসঙ্গী চান?");
+    await turn(FB, "Soft minded", scripted([], "ধন্যবাদ, সব তথ্য পেয়েছি।"));
+    const reply = (await outbound(FB)).at(-1)!;
+    expect(reply).not.toContain("সব তথ্য পেয়েছি");
+    expect(reply).toContain(await questionText("marital_status"));
+  });
+  it("a reply to another question is never stored under the open one", async () => {
+    await newMale(); await dropAnswer(FB, "job_details");
+    const q = await questionText("job_details");
+    await botAsked(q); await botAsked(q); await botAsked("উচ্চতা কত?");
+    await turn(FB, "5 feet 8 inch", scripted([], "ধন্যবাদ।"));
+    expect(await answer("job_details")).toBeUndefined();
+  });
+  it("a normal turn costs no extra model call", async () => {
+    await newMale(); await dropAnswer(FB, "marital_status"); await dropAnswer(FB, "district");
+    await botAsked("বৈবাহিক অবস্থা কী?");
+    let n = 0;
+    const inner = scripted([["save_answer", { question_key: "marital_status", value: "never_married", source: "asked", confidence: 0.95 }]], "নিজের জেলা কোনটি?");
+    await turn(FB, "unmarried", { chat: (r) => { n++; return inner.chat(r); } });
+    expect(n).toBe(2);
+  });
+});
+
 describe("migration 0015", () => {
   it("brings stored default texts up to date once, and leaves admin edits alone", async () => {
     const { readFileSync } = await import("node:fs");

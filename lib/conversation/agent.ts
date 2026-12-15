@@ -3,7 +3,7 @@ import { type ChatMessage, getLLM, type LLMUsage } from "@/lib/ai";
 import { audit } from "@/lib/audit";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { getNextQuestion, refreshCompletion } from "@/lib/profile";
+import { getNextQuestion, loadAnswers, loadQuestions, pendingQuestions, refreshCompletion } from "@/lib/profile";
 import { guardReply, isGreeting, looksLikeInjection } from "@/lib/safety";
 import { getSetting, msg } from "@/lib/settings";
 import { photoReminder, photoReminderDue } from "@/lib/photos";
@@ -22,6 +22,20 @@ export type TurnResult = {
 
 export const replyKey = (messageId: string) => `reply-${messageId}`;
 
+/**
+ * The model sometimes thanks the person and moves on without calling save_answer, so the question comes back later.
+ * Its reply is then held back once, and it is told what the database still misses. Null when nothing is open.
+ */
+async function unsavedReminder(phone: string): Promise<string | null> {
+  const open = pendingQuestions(await loadQuestions(), await loadAnswers(phone));
+  if (!open.length) return null;
+  return `Your reply was NOT sent, because no answer was saved this turn. Thanking the user does not save anything: only a successful save_answer call does. The database still has no settled answer for these questions, in this order: ${JSON.stringify(open.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options })))}
+For every one the user has already answered, in the last message or anywhere earlier in this conversation, call save_answer now, one call per question, with an allowed value. Save only what the user really said, never a guess. Then write your reply again, in Bengali: ask the first question that is still unanswered, or ask about the last message if it was unclear. Do not mention this note, and never say that all the information is complete while a question is open.`;
+}
+
+/** "All information received", "every question is answered", "your profile is complete". */
+const CLAIMS_DONE = /সব (তথ্য|প্রশ্ন|উত্তর)|সকল (তথ্য|প্রশ্ন)|প্রোফাইল(টি)? (সম্পূর্ণ|সম্পন্ন|তৈরি হয়ে গেছে)/;
+
 /** After this many times, an answer the model did not save is stored as the person wrote it. */
 const MAX_ASKS = 2;
 
@@ -30,8 +44,9 @@ const MAX_ASKS = 2;
  * nothing for it, the reply itself is the answer, if it is valid for that question. Never for a question or a
  * greeting, and never for age, where a misread number could end the conversation as under-age.
  */
-async function saveMissedAnswer(question: { key: string; text: string } | null, text: string, turn: TurnState): Promise<boolean> {
-  if (!question || question.key === "age" || turn.ended || !text.trim() || text.includes("?") || isGreeting(text)) return false;
+async function saveMissedAnswer(question: { key: string; text: string } | null, lastBotText: string, text: string, turn: TurnState): Promise<boolean> {
+  // Only when that question was the one just asked: otherwise the message answers something else.
+  if (!question || !lastBotText.includes(question.text) || question.key === "age" || turn.ended || !text.trim() || text.includes("?") || isGreeting(text)) return false;
   if ((await getNextQuestion(turn.phone))?.key !== question.key) return false; // saved, or no longer applies
   const { messages: m, profileAnswers: a } = schema;
   const [uncertain] = await db().select({ key: a.questionKey }).from(a).where(and(eq(a.phone, turn.phone), eq(a.questionKey, question.key)));
@@ -65,6 +80,8 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
   const llm = getLLM();
   let invalidCalls = 0;
   let reply: string | null = null;
+  let draft: string | null = null; // the reply held back by unsavedReminder
+  const lastBotText = history.findLast((h) => h.role === "assistant")?.content ?? "";
   let acted = false; // a tool other than the profile ones ran, so the message was not a plain answer
 
   rounds: for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -74,6 +91,13 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     usage.cachedTokens += res.usage.cachedTokens;
 
     if (!res.toolCalls.length) {
+      const unsaved = !context.profile_complete && draft === null && !turn.answerSaved && !acted && lastBotText && text.trim() && !isGreeting(text);
+      const reminder = unsaved ? await unsavedReminder(phone) : null;
+      if (reminder) {
+        draft = res.content ?? "";
+        messages.push({ role: "assistant", content: draft }, { role: "system", content: reminder });
+        continue;
+      }
       reply = res.content;
       break;
     }
@@ -114,7 +138,7 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     return { replyKey: key, profileChanged: false, profileCompleted: false, requestPhone: false };
   }
 
-  if (!acted && (await saveMissedAnswer(context.next_question, text, turn))) {
+  if (!acted && (await saveMissedAnswer(context.next_question, lastBotText, text, turn))) {
     // The model's reply asked the same question again: move on instead.
     const next = await getNextQuestion(phone);
     reply = [await msg("answer_noted"), ...(next && !turn.profileCompleted ? [next.bengaliText] : [])].join("\n\n");
@@ -122,6 +146,12 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
   // An answer can also settle by being double-checked, with nothing saved this turn: completion is checked every
   // time, or the person would never reach the number, WhatsApp and photo steps.
   if (!context.profile_complete && !turn.profileCompleted) turn.profileCompleted = (await refreshCompletion(phone)).profileCompleted;
+
+  // "We have everything" while a question is open would leave the profile unfinished: ask it instead.
+  if (!context.profile_complete && !turn.profileCompleted && !acted && reply && CLAIMS_DONE.test(reply)) {
+    const next = await getNextQuestion(phone);
+    if (next) reply = [...(turn.answerSaved ? [await msg("answer_noted")] : []), next.bengaliText].join("\n\n");
+  }
 
   const bkash = context.payment_info?.bkash_number;
   const [me] = await db().select().from(schema.users).where(eq(schema.users.phone, phone));
