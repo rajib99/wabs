@@ -8,6 +8,7 @@ import { approvedPhoto, hasAnyPhoto } from "@/lib/photos";
 import { toBengaliDigits } from "@/lib/text";
 import { answersToValues, conditionMet, CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
 import { type ContactStep, pendingContactStep } from "./contact";
+import { matchStatus } from "./status";
 
 const { messages, preferences, photos, photoRequests } = schema;
 
@@ -27,6 +28,8 @@ export type AgentContext = {
   pending_questions_for_you: { question_id: string; match_id: string; question: string }[];
   /** While the profile is unfinished: the question to ask next, so a returning user picks up where they left off. */
   next_question: { key: string; text: string } | null;
+  /** Once onboarding is done: where their search stands, for a greeting or "any news?". Null before that. */
+  match_status: string | null;
   /** How many proposals this user has been sent in all; get_past_matches lists them. */
   matches_sent: number;
   pending_photo_requests: { request_id: string; from_age: string; from_district: string }[];
@@ -117,11 +120,13 @@ export async function buildContext(phone: string, messageId: string, text: strin
     contact_step: pendingContactStep(user),
     preferences: prefs.map((p) => ({ field: p.field, operator: p.operator, value: p.value, is_dealbreaker: p.isDealbreaker })),
     // Only the questions that apply to this person: an unemployed person is never asked about income.
-    questions: questions.filter((q) => conditionMet(q.askCondition, answersToValues(answers))).map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: isSettled(byKey.get(q.key)) })),
-    to_confirm: answers.filter((a) => a.confidence < CONFIDENT && !a.confirmAskedAt).map((a) => ({ question_key: a.questionKey, value: a.value })),
+    // Once the profile is complete nothing is left to ask, optional questions included.
+    questions: questions.filter((q) => conditionMet(q.askCondition, answersToValues(answers))).map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: !!user?.profileComplete || isSettled(byKey.get(q.key)) })),
+    to_confirm: user?.profileComplete ? [] : answers.filter((a) => a.confidence < CONFIDENT && !a.confirmAskedAt).map((a) => ({ question_key: a.questionKey, value: a.value })),
     active_matches: activeMatches,
     next_question: nextQuestion ? { key: nextQuestion.key, text: nextQuestion.bengaliText } : null,
     pending_questions_for_you: questionsForMe.map((q) => ({ question_id: q.id, match_id: q.matchId, question: q.question })),
+    match_status: user?.profileComplete && !pendingContactStep(user) ? await matchStatus(user) : null,
     matches_sent: sentCount,
     pending_photo_requests: await Promise.all(requests.map(async (r) => {
       const f = await cardFields(r.requester);

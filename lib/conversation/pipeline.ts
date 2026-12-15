@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
 import { getEmbedder, getTranscriber } from "@/lib/ai";
 import { getChannel, MediaTooLargeError } from "@/lib/channel";
@@ -7,9 +7,9 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
-import { getNextQuestion } from "@/lib/profile";
+import { getNextQuestion, refreshCompletion } from "@/lib/profile";
 import { getSetting, msg } from "@/lib/settings";
-import { declinePhoto, hasAnyPhoto, isExplicitYes, isPhotoRefusal, needsPhotoReminder, photoReminder } from "@/lib/photos";
+import { declinePhoto, hasAnyPhoto, isExplicitYes, isPhotoRefusal, photoReminder, photoReminderDue } from "@/lib/photos";
 import { optimizeImage } from "@/lib/image";
 import { getStorage } from "@/lib/storage";
 import { normalizeWalletNumber, toAsciiDigits } from "@/lib/text";
@@ -17,6 +17,7 @@ import { completionNotes, contactQuestion, pendingContactStep } from "./contact"
 import { interpretGateReply } from "./interpret";
 import { askForNotifications } from "./notify";
 import { sendToUser } from "./outbound";
+import { matchStatus } from "./status";
 
 const { users, messages } = schema;
 
@@ -126,11 +127,22 @@ export async function preflight(messageId: string): Promise<NextAction> {
     return done();
   }
 
-  // A greeting after a break: pick up exactly where they left off, without asking whether to continue.
+  // A greeting after a break: pick up exactly where they left off, without asking whether to continue. With
+  // nothing left to ask, it is answered with where their search stands.
   if (m.type === "text" && isGreeting(text)) {
+    if (!user.profileComplete && (await refreshCompletion(phone)).profileCompleted) {
+      user.profileComplete = true; // every answer was in, but the profile had never been marked complete
+      await inngest.send({ id: `complete-${messageId}`, name: "profile/completed", data: { phone } });
+    }
     const resume = await resumePrompt(user);
     if (resume) {
       await sendToUser(phone, `${await msg("welcome_back")}\n\n${resume.text}`, { dedupeKey: gateKey, deferOnFailure: true, requestPhone: resume.requestPhone });
+      return done();
+    }
+    if (user.profileComplete && !(await photoAnswerPending(user))) {
+      const parts = [await msg("status_greeting"), await matchStatus(user)];
+      if (await photoReminderDue(user)) parts.push(await photoReminder(phone));
+      await sendToUser(phone, parts.join("\n\n"), { dedupeKey: gateKey, deferOnFailure: true });
       return done();
     }
   }
@@ -165,8 +177,18 @@ export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ t
   if (question) return { text: await msg("match_question_to_owner", { question: question.question }), requestPhone: false };
   const offered = (await visibleMatches(phone)).find((m) => stepFor(m, phone) === "offered");
   if (offered) return { text: await offerText(offered, phone), requestPhone: false };
-  if (await needsPhotoReminder(user)) return { text: await photoReminder(phone), requestPhone: false };
   return null;
+}
+
+/** A yes/no about photos is still open (theirs?, who may see it?, a request from a proposal): the agent follows it up. */
+async function photoAnswerPending(user: typeof users.$inferSelect): Promise<boolean> {
+  const { photos, photoRequests } = schema;
+  const [unconfirmed] = await db().select({ id: photos.id }).from(photos).where(and(eq(photos.phone, user.phone), isNull(photos.ownerConfirmedAt))).limit(1);
+  if (unconfirmed) return true;
+  const [request] = await db().select({ id: photoRequests.id }).from(photoRequests)
+    .where(and(eq(photoRequests.owner, user.phone), eq(photoRequests.status, "pending"))).limit(1);
+  if (request) return true;
+  return user.photoShareConsent == null && (await hasAnyPhoto(user.phone));
 }
 
 const extFor = (mime: string) =>
@@ -227,6 +249,10 @@ export async function askToRetype(messageId: string) {
   await markProcessed(messageId);
 }
 
+/** Photos this close together were sent as one batch (Messenger delivers an album as separate images). */
+const PHOTO_BATCH_MS = 60_000;
+
+/** Stores a photo. The permission question is asked once, with the first photo, however many follow. */
 export async function handleImage(messageId: string) {
   const d = db();
   const [m] = await d.select().from(messages).where(eq(messages.id, messageId));
@@ -236,7 +262,18 @@ export async function handleImage(messageId: string) {
   const atPhotoStep = pendingContactStep(user) === "photo";
   const [existing] = await d.select().from(schema.photos).where(and(eq(schema.photos.messageId, messageId)));
   if (!existing) await d.insert(schema.photos).values({ phone: m.phone, r2Key: m.mediaKey, messageId, ownerConfirmedAt: atPhotoStep ? new Date() : null });
-  await sendToUser(m.phone, await msg(atPhotoStep ? "photo_step_received" : "photo_received"), { dedupeKey: `photoack-${messageId}` });
+
+  // An earlier photo already brought up the question this one would ask: who may see them, or whether they are theirs.
+  const { photos } = schema;
+  const [earlier] = await d.select({ createdAt: photos.createdAt }).from(photos).where(and(
+    eq(photos.phone, m.phone), or(isNull(photos.messageId), ne(photos.messageId, messageId)),
+    atPhotoStep ? or(isNull(photos.approvedByAdmin), eq(photos.approvedByAdmin, true)) : isNull(photos.ownerConfirmedAt),
+  )).orderBy(desc(photos.createdAt)).limit(1);
+  const sameBatch = !!earlier && Date.now() - earlier.createdAt.getTime() < PHOTO_BATCH_MS;
+  if (!sameBatch) {
+    const ack = earlier ? "photo_added" : atPhotoStep ? "photo_step_received" : "photo_received";
+    await sendToUser(m.phone, await msg(ack), { dedupeKey: `photoack-${messageId}` });
+  }
   await markProcessed(messageId);
 }
 
@@ -268,6 +305,23 @@ export function parseTypedPhone(text: string): string | null {
   if (inside) return parseTypedPhone(inside.replace(/[\s-]/g, ""));
   const compact = ascii.replace(/[\s-]/g, "");
   return /^\+\d{8,15}$/.test(compact) ? compact : null;
+}
+
+/**
+ * A spoken yes or no at the WhatsApp and photo steps counts like a typed one. The agent cannot record these, so
+ * without this the same question would come back after every voice note. Returns true when it was handled.
+ */
+export async function contactVoiceReply(messageId: string): Promise<boolean> {
+  const d = db();
+  const [m] = await d.select().from(messages).where(eq(messages.id, messageId));
+  if (!m?.transcript) return false;
+  if (m.processedAt) return true; // a retry after the reply went out
+  const [user] = await d.select().from(users).where(eq(users.phone, m.phone));
+  const step = pendingContactStep(user);
+  if (!user || !step || step === "number") return false; // a spoken number is too easily misheard
+  const handled = await contactStepReply({ ...m, type: "text", rawText: m.transcript }, user, step, `gate-${messageId}`);
+  if (handled) await markProcessed(messageId);
+  return handled;
 }
 
 const hasManyDigits = (text: string) => (toAsciiDigits(text).match(/\d/g) ?? []).length >= 6;
@@ -370,6 +424,10 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
     return true;
   }
   await db().update(users).set({ photoStepDone: true, photoShareConsent: answer === "yes", updatedAt: new Date() }).where(eq(users.phone, phone));
+  // Yes to showing "your photos" also says the ones sent before this step are theirs: not asked separately.
+  if (answer === "yes") {
+    await db().update(schema.photos).set({ ownerConfirmedAt: new Date() }).where(and(eq(schema.photos.phone, phone), isNull(schema.photos.ownerConfirmedAt)));
+  }
   await finishOnboarding(phone, user, [], gateKey);
   return true;
 }

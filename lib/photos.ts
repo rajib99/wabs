@@ -1,9 +1,9 @@
-import { and, desc, eq, isNotNull, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { sendToUser } from "@/lib/conversation/outbound";
 import { db, schema } from "@/lib/db";
 import { cardFields, getMatch, isClosed, isVisibleTo, otherParty } from "@/lib/matches";
-import { msg } from "@/lib/settings";
+import { getSetting, msg } from "@/lib/settings";
 import { BANGLISH_YES, squeezeLatin } from "@/lib/safety";
 import { getStorage } from "@/lib/storage";
 
@@ -49,6 +49,13 @@ export async function needsPhotoReminder(user: typeof users.$inferSelect): Promi
   return !(await hasAnyPhoto(user.phone));
 }
 
+/** Missing photo, and the last reminder is older than the configured gap. */
+export async function photoReminderDue(user: typeof users.$inferSelect): Promise<boolean> {
+  const hours = await getSetting<number>("photo_reminder_hours");
+  if (user.photoRemindedAt && Date.now() - user.photoRemindedAt.getTime() < hours * 3600_000) return false;
+  return needsPhotoReminder(user);
+}
+
 /** Records that BS just asked for a photo, and returns the reminder text. */
 export async function photoReminder(phone: string): Promise<string> {
   await db().update(users).set({ photoRemindedAt: new Date() }).where(eq(users.phone, phone));
@@ -75,14 +82,13 @@ export const approvedPhoto = async (phone: string) => {
   return p;
 };
 
+/** One answer covers every photo still waiting for it: people send several at once and are asked only once. */
 export async function confirmProfilePhoto(phone: string, isMine: boolean) {
   const d = db();
-  const [photo] = await d.select().from(photos)
-    .where(and(eq(photos.phone, phone), isNull(photos.ownerConfirmedAt)))
-    .orderBy(desc(photos.createdAt)).limit(1);
-  if (!photo) return { ok: false as const, error: "no photo awaiting confirmation" };
+  const waiting = await d.select().from(photos).where(and(eq(photos.phone, phone), isNull(photos.ownerConfirmedAt)));
+  if (!waiting.length) return { ok: false as const, error: "no photo awaiting confirmation" };
   if (isMine) {
-    await d.update(photos).set({ ownerConfirmedAt: new Date() }).where(eq(photos.id, photo.id));
+    await d.update(photos).set({ ownerConfirmedAt: new Date() }).where(inArray(photos.id, waiting.map((p) => p.id)));
     // Sending a photo after all overrides an earlier "no photo".
     await d.update(users).set({ photoDeclined: false }).where(eq(users.phone, phone));
     // Sent after onboarding, with who-may-see-it never answered: that question comes now, after the photo.
@@ -92,9 +98,11 @@ export async function confirmProfilePhoto(phone: string, isMine: boolean) {
     }
     return { ok: true as const, note: "Saved as their profile photo." };
   }
-  await getStorage().delete(photo.r2Key);
-  await d.delete(photos).where(eq(photos.id, photo.id));
-  return { ok: true as const, note: "Photo discarded." };
+  for (const photo of waiting) {
+    await getStorage().delete(photo.r2Key);
+    await d.delete(photos).where(eq(photos.id, photo.id));
+  }
+  return { ok: true as const, note: "Discarded." };
 }
 
 export async function requestPhoto(requester: string, matchId: string) {

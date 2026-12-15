@@ -265,9 +265,9 @@ describe("outbound queue", () => {
 
 describe("pause", () => {
   it("holds a message, then answers it on resume, with a fresh event id", async () => {
-    await makeUser(PHONE, "male", {}, { photoDeclined: true }); // nothing waiting, so the greeting reaches the agent
+    await makeUser(PHONE, "male", {}, { photoDeclined: true });
     await setSetting("bot_paused", true);
-    const m = await inbound(PHONE, "হাই");
+    const m = await inbound(PHONE, "ধন্যবাদ");
     const { preflight } = await import("@/lib/conversation/pipeline");
     expect(await preflight(m.id)).toBe("done");
     expect((await db().select().from(schema.messages))[0]!.processedAt).toBeNull();

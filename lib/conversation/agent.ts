@@ -1,11 +1,12 @@
-import { eq } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { type ChatMessage, getLLM, type LLMUsage } from "@/lib/ai";
 import { audit } from "@/lib/audit";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { guardReply, looksLikeInjection } from "@/lib/safety";
+import { getNextQuestion, refreshCompletion } from "@/lib/profile";
+import { guardReply, isGreeting, looksLikeInjection } from "@/lib/safety";
 import { getSetting, msg } from "@/lib/settings";
-import { needsPhotoReminder, photoReminder } from "@/lib/photos";
+import { photoReminder, photoReminderDue } from "@/lib/photos";
 import { completionNotes, contactQuestion, pendingContactStep } from "./contact";
 import { buildContext, markConfirmationsAsked } from "./context";
 import { queueText } from "./outbound";
@@ -21,11 +22,29 @@ export type TurnResult = {
 
 export const replyKey = (messageId: string) => `reply-${messageId}`;
 
-/** Missing photo, and the last reminder is older than the configured gap. */
-async function photoReminderDue(user: Parameters<typeof needsPhotoReminder>[0]): Promise<boolean> {
-  const hours = await getSetting<number>("photo_reminder_hours");
-  if (user.photoRemindedAt && Date.now() - user.photoRemindedAt.getTime() < hours * 3600_000) return false;
-  return needsPhotoReminder(user);
+/** After this many times, an answer the model did not save is stored as the person wrote it. */
+const MAX_ASKS = 2;
+
+/**
+ * Stops a question from being asked forever. When it has been asked MAX_ASKS times and the model still saved
+ * nothing for it, the reply itself is the answer, if it is valid for that question. Never for a question or a
+ * greeting, and never for age, where a misread number could end the conversation as under-age.
+ */
+async function saveMissedAnswer(question: { key: string; text: string } | null, text: string, turn: TurnState): Promise<boolean> {
+  if (!question || question.key === "age" || turn.ended || !text.trim() || text.includes("?") || isGreeting(text)) return false;
+  if ((await getNextQuestion(turn.phone))?.key !== question.key) return false; // saved, or no longer applies
+  const { messages: m, profileAnswers: a } = schema;
+  const [uncertain] = await db().select({ key: a.questionKey }).from(a).where(and(eq(a.phone, turn.phone), eq(a.questionKey, question.key)));
+  if (uncertain) return false; // it has an answer, which is double-checked once
+  const [asked] = await db().select({ n: sql<number>`count(*)::int` }).from(m).where(and(
+    eq(m.phone, turn.phone), eq(m.direction, "outbound"), notInArray(m.status, ["failed", "skipped_window"]),
+    sql`position(${question.text} in ${m.rawText}) > 0`,
+  ));
+  if ((asked?.n ?? 0) < MAX_ASKS) return false;
+  const res = await executeTool("save_answer", { question_key: question.key, value: text.trim().slice(0, 500), source: "asked", confidence: 0.8 }, turn);
+  const saved = (res as { ok: boolean }).ok;
+  if (saved) logger.warn({ messageId: turn.messageId, question: question.key }, "answer stored as written: the model did not save it");
+  return saved;
 }
 
 /** Runs the LLM/tool loop. Tools are idempotent, so a retried step converges on the same state. */
@@ -46,6 +65,7 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
   const llm = getLLM();
   let invalidCalls = 0;
   let reply: string | null = null;
+  let acted = false; // a tool other than the profile ones ran, so the message was not a plain answer
 
   rounds: for (let round = 0; round < MAX_ROUNDS; round++) {
     const res = await llm.chat({ messages, tools: TOOL_DEFINITIONS });
@@ -79,6 +99,7 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ok: false, error }) });
         continue;
       }
+      acted ||= !["save_answer", "save_preference", "get_next_question"].includes(call.name);
       const result = await executeTool(call.name as ToolName, parsed, turn);
       messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       if (turn.ended) break rounds;
@@ -92,6 +113,15 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     await queueText(phone, await msg("underage_end"), key, usage);
     return { replyKey: key, profileChanged: false, profileCompleted: false, requestPhone: false };
   }
+
+  if (!acted && (await saveMissedAnswer(context.next_question, text, turn))) {
+    // The model's reply asked the same question again: move on instead.
+    const next = await getNextQuestion(phone);
+    reply = [await msg("answer_noted"), ...(next && !turn.profileCompleted ? [next.bengaliText] : [])].join("\n\n");
+  }
+  // An answer can also settle by being double-checked, with nothing saved this turn: completion is checked every
+  // time, or the person would never reach the number, WhatsApp and photo steps.
+  if (!context.profile_complete && !turn.profileCompleted) turn.profileCompleted = (await refreshCompletion(phone)).profileCompleted;
 
   const bkash = context.payment_info?.bkash_number;
   const [me] = await db().select().from(schema.users).where(eq(schema.users.phone, phone));
@@ -110,7 +140,7 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     finalText = `${finalText}\n\n${await photoReminder(phone)}`;
   }
 
-  await markConfirmationsAsked(phone, context.to_confirm.map((c) => c.question_key));
+  await markConfirmationsAsked(phone, [...context.to_confirm.map((c) => c.question_key), ...(turn.recheckedKeys ?? [])]);
   await queueText(phone, finalText, key, usage);
   return { replyKey: key, profileChanged: turn.profileChanged, profileCompleted: turn.profileCompleted, requestPhone: contactStep === "number" };
 }

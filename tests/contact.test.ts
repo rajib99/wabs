@@ -109,9 +109,10 @@ describe("picking up where they left off", () => {
     expect(await greet(THIRD, "হ্যালো")).toBe("done");
     expect((await outbound(THIRD)).at(-1)).toContain("বিস্তারিত জানতে চান");
   });
-  it("with nothing waiting, a greeting is just a message for the agent", async () => {
+  it("with nothing waiting, a greeting is answered with the match status", async () => {
     await makeUser(P, "male", {}, { photoDeclined: true });
-    expect(await greet(P)).toBe("agent");
+    expect(await greet(P)).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("এখনো উপযুক্ত প্রস্তাব");
   });
 });
 
@@ -126,7 +127,7 @@ describe("the profile photo", () => {
     for (const t of ["ছবি দেব না", "আমি ছবি দিতে চাই না", "chobi dibo na", "no photo", "photo share korbo na", "I won't share my photo"]) expect(isPhotoRefusal(t), t).toBe(true);
     for (const t of ["না", "হ্যাঁ", "পরে ছবি দেব", "ছবি পাঠাচ্ছি", "no", "ok"]) expect(isPhotoRefusal(t), t).toBe(false);
   });
-  it("without a photo, 'later' finishes onboarding; a greeting later asks for the photo again", async () => {
+  it("without a photo, 'later' finishes onboarding; a greeting gets the status, and the photo reminder once it is due", async () => {
     await atPhotoStep();
     expect(await say("পরে দেব")).toBe("done");
     const u = await me();
@@ -134,6 +135,10 @@ describe("the profile photo", () => {
     expect(u.photoRemindedAt).toBeTruthy();
     expect((await outbound(P)).join("\n")).toContain("প্রোফাইল সম্পূর্ণ");
     expect(await say("hi")).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("এখনো উপযুক্ত প্রস্তাব");
+    expect((await outbound(P)).at(-1)).not.toContain("এখনো কোনো ছবি নেই"); // they just said "later"
+    await db().update(schema.users).set({ photoRemindedAt: new Date(Date.now() - 25 * 3600_000) }).where(eq(schema.users.phone, P));
+    await say("hi");
     expect((await outbound(P)).at(-1)).toContain("এখনো কোনো ছবি নেই");
   });
   it("a photo sent at the step is acknowledged with the consent question; the answer finishes onboarding", async () => {
@@ -169,14 +174,17 @@ describe("the profile photo", () => {
     await say("না");
     expect((await me()).photoShareConsent).toBe(false);
     expect((await outbound(P)).join("\n")).not.toContain("এখনো কোনো ছবি নেই");
-    expect(await say("hi")).toBe("agent");
+    expect(await say("hi")).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain("এখনো উপযুক্ত প্রস্তাব");
+    expect((await outbound(P)).at(-1)).not.toContain("ছবি");
   });
   it("a plain refusal stops the reminders for good, until they send a photo after all", async () => {
     await atPhotoStep();
     expect(await say("ছবি দেব না")).toBe("done");
     expect(await me()).toMatchObject({ photoDeclined: true, photoStepDone: true, photoShareConsent: false });
     expect((await outbound(P)).join("\n")).toContain("আর জিজ্ঞেস করব না");
-    expect(await say("hi")).toBe("agent"); // no reminder
+    expect(await say("hi")).toBe("done");
+    expect((await outbound(P)).at(-1)).not.toContain("ছবি"); // no reminder
     await db().insert(schema.photos).values({ phone: P, r2Key: "t/q.jpg" });
     const { confirmProfilePhoto } = await import("@/lib/photos");
     await confirmProfilePhoto(P, true);

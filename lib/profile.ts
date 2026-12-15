@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { normalizeDistrict, normalizeLocation } from "@/lib/matching/districts";
 import { toAsciiDigits } from "@/lib/text";
@@ -131,6 +131,8 @@ export type SaveResult =
 
 export async function saveAnswer(args: {
   phone: string; questionKey: string; value: unknown; source: "asked" | "volunteered" | "inferred"; confidence: number; messageId?: string;
+  /** The person answered this very question: their own words are the answer to a free-text one, however vague. */
+  directReply?: boolean;
 }): Promise<SaveResult> {
   const d = db();
   const [question] = await d.select().from(schema.questions)
@@ -138,23 +140,27 @@ export async function saveAnswer(args: {
   if (!question) return { ok: false, error: `unknown question_key ${args.questionKey}` };
   const parsed = validateAnswer(question, args.value);
   if (!parsed.ok) return { ok: false, error: parsed.error };
+  const confidence = args.directReply && question.fieldType === "text" ? Math.max(args.confidence, CONFIDENT) : args.confidence;
 
   const [existing] = await d.select().from(schema.profileAnswers)
     .where(and(eq(schema.profileAnswers.phone, args.phone), eq(schema.profileAnswers.questionKey, args.questionKey)));
   // An inference never overwrites something the user said with more certainty.
-  if (existing && args.source === "inferred" && existing.source !== "inferred" && existing.confidence >= args.confidence) {
-    return { ok: true, stored: false, profileChanged: false, profileCompleted: false, profileComplete: false };
+  const weakerGuess = args.source === "inferred" && existing?.source !== "inferred" && (existing?.confidence ?? 0) >= confidence;
+  // Nor does an uncertain reading replace a confident answer: that would reopen a question they already answered.
+  const reopens = (existing?.confidence ?? 0) >= CONFIDENT && confidence < CONFIDENT;
+  if (existing && (weakerGuess || reopens)) {
+    return { ok: true, stored: false, profileChanged: false, ...(await refreshCompletion(args.phone)) };
   }
   const changed = !existing || JSON.stringify(existing.value) !== JSON.stringify(parsed.value);
 
   await d.insert(schema.profileAnswers).values({
     phone: args.phone, questionKey: args.questionKey, value: parsed.value, source: args.source,
-    confidence: args.confidence, messageId: args.messageId,
+    confidence, messageId: args.messageId,
   }).onConflictDoUpdate({
     target: [schema.profileAnswers.phone, schema.profileAnswers.questionKey],
     set: {
-      value: parsed.value, source: args.source, confidence: args.confidence, messageId: args.messageId,
-      updatedAt: new Date(), confirmAskedAt: changed ? null : sql`${schema.profileAnswers.confirmAskedAt}`,
+      // confirm_asked_at is kept: each answer is double-checked at most once, also when the check changed it.
+      value: parsed.value, source: args.source, confidence, messageId: args.messageId, updatedAt: new Date(),
     },
   });
 

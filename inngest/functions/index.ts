@@ -5,7 +5,7 @@ import { askForNotifications } from "@/lib/conversation/notify";
 import { flushOutboundQueue, sendQueued, sendToUser } from "@/lib/conversation/outbound";
 import { drainGatewayEraseQueue } from "@/lib/safety";
 import {
-  askToRetype, documentNotRead, embedMessage, handleImage, isPermanentMediaError, markProcessed, messageText, preflight, storeMedia, transcribeMessage,
+  askToRetype, contactVoiceReply, documentNotRead, embedMessage, handleImage, isPermanentMediaError, markProcessed, messageText, preflight, storeMedia, transcribeMessage,
 } from "@/lib/conversation/pipeline";
 import { db, schema } from "@/lib/db";
 import { closeMatch, advanceMatch, type MatchState } from "@/lib/matches";
@@ -64,6 +64,7 @@ export const waMessageReceived = inngest.createFunction(
         await step.run("ask-retype", () => askToRetype(messageId));
         return { action, usable };
       }
+      if (await step.run("contact-voice", () => contactVoiceReply(messageId))) return { action, usable };
     }
 
     let turn: Awaited<ReturnType<typeof runAgentTurn>> | null = null;

@@ -357,7 +357,7 @@ describe("takeover and menu", () => {
     expect(sends()).toHaveLength(0);
     await db().update(schema.users).set({ humanUntil: new Date(Date.now() - 1000) }).where(eq(schema.users.phone, KEY));
     const m2 = await inbound(KEY, "আছেন?");
-    expect(await preflight(m2.id)).toBe("agent");
+    expect(await preflight(m2.id)).toBe("done"); // answered with the match status
     expect(sends()[0].message.text).toContain("স্বয়ংক্রিয়");
   });
   it("the delete menu explains STOP instead of erasing on one tap", async () => {

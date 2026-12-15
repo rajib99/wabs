@@ -3,9 +3,11 @@ import type { ToolDefinition } from "@/lib/ai";
 import { answerQuestion, askOtherParty, pastMatches, requestMoreMatches, requestNumber, respondToMatch } from "@/lib/matches";
 import { submitPayment } from "@/lib/payments";
 import { confirmProfilePhoto, declinePhoto, requestPhoto, respondToPhotoRequest, setPhotoConsent } from "@/lib/photos";
-import { pendingQuestions, loadAnswers, loadQuestions, saveAnswer, savePreference } from "@/lib/profile";
+import { isSettled, pendingQuestions, loadAnswers, loadQuestions, saveAnswer, savePreference } from "@/lib/profile";
 import { endUnderage, escalate, reportMatch } from "@/lib/safety";
+import { db, schema } from "@/lib/db";
 import { getSetting } from "@/lib/settings";
+import { eq } from "drizzle-orm";
 import { toAsciiDigits } from "@/lib/text";
 
 const jsonValue = z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()])), z.object({ min: z.number(), max: z.number() })]);
@@ -75,7 +77,7 @@ export const TOOL_SCHEMAS = {
     schema: z.object({}),
   },
   confirm_profile_photo: {
-    description: "The user answered whether the image they just sent is the profile photo.",
+    description: "The user answered whether the photos they sent are profile photos. One answer covers all of them; call once.",
     schema: z.object({ is_profile_photo: z.boolean() }),
   },
   submit_payment: {
@@ -112,6 +114,8 @@ export type TurnState = {
   photoAsked: boolean;
   /** A photo was just confirmed after onboarding: the reply ends with the question of who may see it. */
   photoConsentAsk?: boolean;
+  /** Uncertain answers whose question get_next_question handed out again this turn: that was their one double-check. */
+  recheckedKeys?: string[];
 };
 
 export async function executeTool(name: ToolName, args: unknown, turn: TurnState): Promise<unknown> {
@@ -127,7 +131,7 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
           return { ok: true, note: "Conversation ended." };
         }
       }
-      const res = await saveAnswer({ phone, questionKey: a.question_key, value: a.value, source: a.source, confidence: a.confidence, messageId: turn.messageId });
+      const res = await saveAnswer({ phone, questionKey: a.question_key, value: a.value, source: a.source, confidence: a.confidence, messageId: turn.messageId, directReply: a.source === "asked" });
       if (res.ok) {
         turn.profileChanged ||= res.profileChanged;
         turn.profileCompleted ||= res.profileCompleted;
@@ -143,7 +147,9 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
     }
     case "get_next_question": {
       const [questions, answers] = await Promise.all([loadQuestions(), loadAnswers(phone)]);
-      const next = pendingQuestions(questions, answers).slice(0, 2);
+      const [user] = await db().select({ complete: schema.users.profileComplete }).from(schema.users).where(eq(schema.users.phone, phone));
+      const next = user?.complete ? [] : pendingQuestions(questions, answers).slice(0, 2);
+      turn.recheckedKeys = next.map((q) => q.key).filter((k) => answers.some((a) => a.questionKey === k && !isSettled(a)));
       return { questions: next.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options })), profile_complete: next.length === 0 };
     }
     case "respond_to_match": {
