@@ -6,79 +6,82 @@ import { db, schema } from "@/lib/db";
 import { districtLabel } from "@/lib/matching/districts";
 import { answersToValues, loadAnswers, loadQuestions, type Question } from "@/lib/profile";
 import { sendNumberPaymentInstructions } from "@/lib/payments";
+import { sendPhotosWithDetails } from "@/lib/photos";
 import { msg } from "@/lib/settings";
 import { redactContactInfo, toBengaliDigits } from "@/lib/text";
 
 export type Match = typeof schema.matches.$inferSelect;
 
 export const MATCH_STATES = [
-  "proposed", "offered_to_a", "shown_to_a", "a_interested", "offered_to_b", "shown_to_b", "both_interested", "contact_released", "declined", "expired",
+  "proposed", "offered_to_both", "a_interested", "b_interested", "both_interested", "contact_released", "declined", "expired",
+  // Only on matches made when the sides were asked one after the other.
+  "offered_to_a", "shown_to_a", "offered_to_b", "shown_to_b",
 ] as const;
 export type MatchState = (typeof MATCH_STATES)[number];
 
 /**
  * The state machine. Anything not listed here cannot happen.
- * a is asked whether to see the details (offered), sees them (shown), and likes it, asks a question or asks for the
- * number (a_interested). Only then is b asked the same way. Once b is interested, either side may pay for the
- * other's number; each payment releases one direction (contact_released stays open for the other side).
+ * Both sides are asked at the same time whether they want to see the details. Each then opens them and says whether
+ * they are interested at their own pace; how far each one is, is kept as marks in state_timestamps (offered_to_x,
+ * shown_to_x, x_interested). Once both are interested, either side may pay for the other's number; each payment
+ * releases one direction (contact_released stays open for the other side).
  */
 export const TRANSITIONS: Record<MatchState, MatchState[]> = {
-  proposed: ["offered_to_a", "declined", "expired"],
-  offered_to_a: ["shown_to_a", "declined", "expired"],
-  shown_to_a: ["a_interested", "declined", "expired"],
-  a_interested: ["offered_to_b", "declined", "expired"],
-  offered_to_b: ["shown_to_b", "declined", "expired"],
-  shown_to_b: ["both_interested", "declined", "expired"],
+  proposed: ["offered_to_both", "declined", "expired"],
+  offered_to_both: ["a_interested", "b_interested", "declined", "expired"],
+  a_interested: ["both_interested", "declined", "expired"],
+  b_interested: ["both_interested", "declined", "expired"],
   both_interested: ["contact_released", "declined", "expired"],
   contact_released: [],
   declined: [],
   expired: [],
+  offered_to_a: ["offered_to_both", "a_interested", "declined", "expired"],
+  shown_to_a: ["offered_to_both", "a_interested", "declined", "expired"],
+  offered_to_b: ["both_interested", "declined", "expired"],
+  shown_to_b: ["both_interested", "declined", "expired"],
 };
 
 export const isClosed = (state: string) => state === "declined" || state === "expired";
 
 /** Still in progress for matching purposes: a person has at most max_open_matches of these at once. */
-export const OPEN_FOR_A = ["proposed", "offered_to_a", "shown_to_a", "a_interested", "offered_to_b", "shown_to_b", "both_interested"] as const;
-export const OPEN_FOR_B = ["offered_to_b", "shown_to_b", "both_interested"] as const;
+export const OPEN_FOR_A = ["proposed", "offered_to_both", "a_interested", "b_interested", "both_interested", "offered_to_a", "shown_to_a", "offered_to_b", "shown_to_b"] as const;
+/** The same for b, minus the older matches b has not been told about yet. */
+export const OPEN_FOR_B = OPEN_FOR_A.filter((s) => s !== "offered_to_a" && s !== "shown_to_a");
 
-/** b must not learn a match exists until it is offered to them. */
-const B_VISIBLE = new Set<string>(["offered_to_b", "shown_to_b", "both_interested", "contact_released", "declined", "expired"]);
+type Sides = Pick<Match, "userA" | "userB">;
+type Progress = Sides & Pick<Match, "state" | "stateTimestamps">;
+const sideOf = (m: Sides, phone: string) => (m.userA === phone ? "a" : m.userB === phone ? "b" : null);
 
-export function isVisibleTo(match: Pick<Match, "userA" | "userB" | "state" | "stateTimestamps">, phone: string): boolean {
-  if (match.userA === phone) return match.state !== "proposed";
-  if (match.userB === phone) return B_VISIBLE.has(match.state) && ("offered_to_b" in match.stateTimestamps || "shown_to_b" in match.stateTimestamps);
-  return false;
+/** Nobody may learn a match exists until it is offered to them. */
+export function isVisibleTo(match: Progress, phone: string): boolean {
+  const side = sideOf(match, phone);
+  return !!side && match.state !== "proposed" && (`offered_to_${side}` in match.stateTimestamps || `shown_to_${side}` in match.stateTimestamps);
 }
 
-export const otherParty = (m: Pick<Match, "userA" | "userB">, phone: string) => (m.userA === phone ? m.userB : m.userA);
+export const otherParty = (m: Sides, phone: string) => (m.userA === phone ? m.userB : m.userA);
 
 /** Where the match stands for one person, in the words the agent works with. */
 export type MatchStep = "offered" | "viewing" | "waiting_for_other_side" | "both_interested" | "number_shared" | "closed";
-export function stepFor(match: Pick<Match, "userA" | "state">, phone: string): MatchStep {
-  const isA = match.userA === phone;
-  switch (match.state) {
-    case "proposed": case "offered_to_a": return isA ? "offered" : "closed";
-    case "shown_to_a": return isA ? "viewing" : "closed";
-    case "a_interested": return isA ? "waiting_for_other_side" : "closed";
-    case "offered_to_b": return isA ? "waiting_for_other_side" : "offered";
-    case "shown_to_b": return isA ? "waiting_for_other_side" : "viewing";
-    case "both_interested": return "both_interested";
-    case "contact_released": return "number_shared";
-    default: return "closed";
-  }
+export function stepFor(match: Progress, phone: string): MatchStep {
+  const side = sideOf(match, phone);
+  if (!side || isClosed(match.state) || !isVisibleTo(match, phone)) return "closed";
+  if (match.state === "both_interested") return "both_interested";
+  if (match.state === "contact_released") return "number_shared";
+  if (`${side}_interested` in match.stateTimestamps) return "waiting_for_other_side";
+  return `shown_to_${side}` in match.stateTimestamps ? "viewing" : "offered";
 }
 
 /**
  * Atomic compare-and-set on state. A retried step that finds the target state already reached
  * re-sends the event, which Inngest dedupes by id, so a crash between the two cannot lose it.
  */
-export async function transition(matchId: string, to: MatchState, actor: string, opts: { closeReason?: string; onlyFrom?: MatchState } = {}): Promise<boolean> {
-  const { onlyFrom, ...extra } = opts;
-  const allowedFrom = onlyFrom ? [onlyFrom] : MATCH_STATES.filter((s) => TRANSITIONS[s].includes(to));
+export async function transition(matchId: string, to: MatchState, actor: string, opts: { closeReason?: string; onlyFrom?: MatchState | MatchState[]; marks?: string[] } = {}): Promise<boolean> {
+  const { onlyFrom, marks = [], ...extra } = opts;
+  const allowedFrom = onlyFrom ? [onlyFrom].flat() : MATCH_STATES.filter((s) => TRANSITIONS[s].includes(to));
   const now = new Date();
   const updated = await db().update(schema.matches).set({
     state: to,
-    stateTimestamps: sql`${schema.matches.stateTimestamps} || ${JSON.stringify({ [to]: now.toISOString() })}::jsonb`,
+    stateTimestamps: sql`${schema.matches.stateTimestamps} || ${JSON.stringify(Object.fromEntries([to, ...marks].map((k) => [k, now.toISOString()])))}::jsonb`,
     updatedAt: now,
     ...extra,
   }).where(and(eq(schema.matches.id, matchId), inArray(schema.matches.state, allowedFrom))).returning({ id: schema.matches.id });
@@ -127,9 +130,9 @@ export async function matchCardText(viewedPhone: string, score: number): Promise
  * Asks `viewer` whether they want to see the details of a match. Outside the 24-hour window the match_intro
  * template goes instead: a generic alert with no placeholders. The question is asked again once they reply.
  */
-/** The "want to see the details?" question for one side of a match. */
+/** The "want to see the details?" question for one side of a match. Says so when the other side is already interested. */
 export async function offerText(match: Match, viewer: string) {
-  return msg(viewer === match.userA ? "match_offer" : "match_offer_b", { match_percent: toBengaliDigits(Math.round(match.score)) });
+  return msg(stepFor(match, otherParty(match, viewer)) === "waiting_for_other_side" ? "match_offer_b" : "match_offer", { match_percent: toBengaliDigits(Math.round(match.score)) });
 }
 
 async function offerMatch(match: Match, viewer: string) {
@@ -178,7 +181,6 @@ export async function respondToMatch(phone: string, matchId: string, action: "se
   if (!match || !isVisibleTo(match, phone)) return { ok: false, error: "match not found" };
   if (isClosed(match.state)) return { ok: false, error: "match is already closed" };
   const step = stepFor(match, phone);
-  const isA = match.userA === phone;
 
   if (action === "decline") {
     if (step === "number_shared") return { ok: false, error: "the number was already shared; use report_match for a complaint" };
@@ -187,42 +189,113 @@ export async function respondToMatch(phone: string, matchId: string, action: "se
   }
   if (action === "see_details") {
     if (step !== "offered") return { ok: true, state: match.state, note: "The details were already shown; see card in active_matches." };
-    await transition(matchId, isA ? "shown_to_a" : "shown_to_b", actor);
+    await markOpened(match, phone, actor);
     await showCard(match, phone);
-    if (!isA) await deliverPendingQuestions(match, phone);
-    return { ok: true, state: isA ? "shown_to_a" : "shown_to_b", note: "The system has just sent the details. Do not repeat them; reply in one short line." };
+    const withPhotos = await sendPhotosWithDetails(match, phone);
+    await deliverPendingQuestions(match, phone);
+    return { ok: true, state: match.state, note: `The system has just sent the details${withPhotos ? " and the photos" : ""}. Do not repeat them; reply in one short line.` };
   }
   // interested
   if (step === "offered") return { ok: false, error: "they have not seen the details yet: call see_details first" };
-  if (isA && match.state === "shown_to_a") {
-    await transition(matchId, "a_interested", actor);
-    return { ok: true, state: "a_interested", note: "Recorded. Tell the user we will ask the other side and let them know." };
-  }
-  if (!isA && match.state === "shown_to_b") {
-    await transition(matchId, "both_interested", actor);
-    return { ok: true, state: "both_interested", note: "Both sides are interested. Tell the user they can ask for the other side's number." };
+  if (step === "viewing") {
+    const state = await markInterested(match, phone, actor);
+    if (state === "both_interested") {
+      return { ok: true, state, note: "Both sides are interested. The system is telling them so, and how to ask for the number; do not repeat it, just congratulate them in one short line." };
+    }
+    if (state) return { ok: true, state, note: "Recorded. Tell the user we are waiting for the other side's answer and will let them know." };
+    return { ok: false, error: "match is already closed" };
   }
   return { ok: true, state: match.state, note: "No change needed: the user's interest is already recorded." };
 }
 
+/**
+ * One side opened the details. The match state stays as it is, but the event goes out so that the answer deadline
+ * starts again; `opened` tells match-advance there is nothing to send.
+ */
+async function markOpened(match: Match, phone: string, actor: string) {
+  const mark = `shown_to_${sideOf(match, phone)}`;
+  const [row] = await db().update(schema.matches).set({
+    stateTimestamps: sql`${schema.matches.stateTimestamps} || ${JSON.stringify({ [mark]: new Date().toISOString() })}::jsonb`, updatedAt: new Date(),
+  }).where(and(eq(schema.matches.id, match.id), inArray(schema.matches.state, [...OPEN_FOR_A]))).returning({ state: schema.matches.state });
+  if (!row) return;
+  await audit(actor, "match.opened", "match", match.id, { side: sideOf(match, phone) });
+  await inngest.send({ id: `match-${match.id}-${mark}`, name: "match/state.changed", data: { matchId: match.id, state: row.state, opened: true } });
+}
+
+/** Records one side's interest. Both may answer at the same moment, so whoever comes second completes the match. */
+async function markInterested(match: Match, phone: string, actor: string): Promise<MatchState | null> {
+  const side = sideOf(match, phone)!;
+  const mine: MatchState = side === "a" ? "a_interested" : "b_interested";
+  const otherIsInterested: MatchState[] = side === "a" ? ["b_interested"] : ["a_interested", "offered_to_b", "shown_to_b"];
+  const otherIsNot: MatchState[] = side === "a" ? ["offered_to_both", "offered_to_a", "shown_to_a"] : ["offered_to_both"];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await transition(match.id, "both_interested", actor, { onlyFrom: otherIsInterested, marks: [mine] })) return "both_interested";
+    if (await transition(match.id, mine, actor, { onlyFrom: otherIsNot })) return mine;
+  }
+  return null;
+}
+
+/** Runs every send even when one fails, then reports the failure so that Inngest retries. Sends are deduped. */
+async function sendAll(sends: (() => Promise<unknown>)[]) {
+  const failed: unknown[] = [];
+  for (const send of sends) await send().catch((err) => failed.push(err));
+  if (failed.length) throw failed[0];
+}
+
 /** Advances a match after a state change. Called from the match-advance Inngest function. */
 export async function advanceMatch(matchId: string, state: string) {
-  const match = await getMatch(matchId);
-  if (!match) return;
-  // A retry can find its own transition already done: carry on so the offer still goes out (sends are deduped).
-  const resumed = (state === "proposed" && match.state === "offered_to_a") || (state === "a_interested" && match.state === "offered_to_b");
-  if (match.state !== state && !resumed) return; // a later change superseded this event
+  const before = await getMatch(matchId);
+  if (!before) return;
+  // A retry can find its own transition already done: carry on so the offers still go out.
+  const resumed = state === "proposed" && before.state === "offered_to_both";
+  if (before.state !== state && !resumed) return; // a later change superseded this event
   if (state === "proposed") {
-    await transition(matchId, "offered_to_a", "system");
-    await offerMatch(match, match.userA);
-  } else if (state === "a_interested") {
-    await transition(matchId, "offered_to_b", "system");
-    await offerMatch(match, match.userB);
+    if (!(await transition(matchId, "offered_to_both", "system", { marks: ["offered_to_a", "offered_to_b"] }))) return;
+    await offerToUnanswered(matchId);
+  } else if (state === "a_interested" || state === "b_interested") {
+    const other = state === "a_interested" ? before.userB : before.userA;
+    const side = sideOf(before, other)!;
+    if (!isVisibleTo(before, other)) {
+      // An older match, where b was to be asked only now.
+      await db().update(schema.matches).set({
+        stateTimestamps: sql`${schema.matches.stateTimestamps} || ${JSON.stringify({ [`offered_to_${side}`]: new Date().toISOString() })}::jsonb`,
+      }).where(eq(schema.matches.id, matchId));
+    }
+    const match = (await getMatch(matchId))!;
+    const step = stepFor(match, other);
+    const text = step === "offered" ? await offerText(match, other) : step === "viewing" ? await msg("match_other_interested") : null;
+    if (text) await sendToUser(other, text, { dedupeKey: `interest-${matchId}-${other}`, template: "match_update" });
   } else if (state === "both_interested") {
-    await sendToUser(match.userA, await msg("match_accepted"), { dedupeKey: `accepted-${matchId}`, template: "match_update", deferOnFailure: true });
+    const accepted = await msg("match_accepted");
+    for (const phone of [before.userA, before.userB]) {
+      await sendToUser(phone, accepted, { dedupeKey: `accepted-${matchId}-${phone}`, template: "match_update", deferOnFailure: true });
+    }
     // Whoever already asked for the number gets the payment details now.
-    for (const phone of match.numberRequestedBy) await sendNumberPaymentInstructions(matchId, phone);
+    for (const phone of before.numberRequestedBy) await sendNumberPaymentInstructions(matchId, phone);
   }
+}
+
+/** Sends the offer to each side that has not opened the match yet. */
+async function offerToUnanswered(matchId: string) {
+  const match = (await getMatch(matchId))!;
+  await sendAll([match.userA, match.userB].filter((p) => stepFor(match, p) === "offered").map((p) => () => offerMatch(match, p)));
+}
+
+/**
+ * Matches made when b was asked only after a: b is now asked too, as soon as they have room for another proposal.
+ * Runs with the outbound queue, and finds nothing once those matches are through.
+ */
+export async function offerToWaitingSide(hasRoom: (phone: string) => Promise<boolean>): Promise<number> {
+  const rows = await db().select().from(schema.matches).where(inArray(schema.matches.state, ["offered_to_a", "shown_to_a"])).orderBy(asc(schema.matches.createdAt));
+  let offered = 0;
+  for (const m of rows) {
+    if (!(await hasRoom(m.userB))) continue;
+    if (!(await transition(m.id, "offered_to_both", "system", { onlyFrom: m.state as MatchState, marks: ["offered_to_b"] }))) continue;
+    const now = (await getMatch(m.id))!;
+    await sendToUser(m.userB, await offerText(now, m.userB), { dedupeKey: `offer-${m.id}-${m.userB}`, template: "match_intro", deferOnFailure: true });
+    offered++;
+  }
+  return offered;
 }
 
 /** Reads the matches the agent may discuss with this user: everything in progress, and numbers already shared. */
@@ -253,13 +326,13 @@ export async function requestNumber(phone: string, matchId: string): Promise<Res
     const sent = await sendNumberPaymentInstructions(matchId, phone);
     return { ok: true, state: match.state, note: sent };
   }
-  if (step === "viewing" && match.userA === phone) {
-    await transition(matchId, "a_interested", "agent");
-    return { ok: true, state: "a_interested", note: "Recorded. Tell the user we will first ask the other side; if they agree, the payment details for the number follow." };
-  }
   if (step === "viewing") {
-    await transition(matchId, "both_interested", "agent"); // b asking for a's number: a is already interested
-    return { ok: true, state: "both_interested", note: "Both sides are interested. The system is sending the payment details for the number now; do not repeat them." };
+    const state = await markInterested(match, phone, "agent");
+    if (state === "both_interested") {
+      return { ok: true, state, note: "Both sides are interested. The system is sending the payment details for the number now; do not repeat them." };
+    }
+    if (!state) return { ok: false, error: "match is already closed" };
+    return { ok: true, state, note: "Recorded. Tell the user we are waiting for the other side; if they agree, the payment details for the number follow." };
   }
   return { ok: true, state: match.state, note: "Waiting for the other side to agree. Tell the user the payment details for the number follow once they agree." };
 }
@@ -295,9 +368,7 @@ export async function askOtherParty(phone: string, matchId: string, question: st
     await deliverPendingQuestions(match, other);
     return { ok: true, state: match.state, note: "Sent to the other side. Tell the user we will pass on the answer when it comes." };
   }
-  // a's question can only reach b once b is asked about the match: a question is interest.
-  const moved = match.state === "shown_to_a" && (await transition(matchId, "a_interested", "agent"));
-  return { ok: true, state: moved ? "a_interested" : match.state, note: "Saved. The other side will first be asked whether they want to see the user's details; the question goes with it and we will pass on the answer." };
+  return { ok: true, state: match.state, note: "Saved. The other side has not opened the proposal yet; the question reaches them when they do, and we will pass on the answer." };
 }
 
 export async function answerQuestion(phone: string, questionId: string, answer: string): Promise<RespondResult> {

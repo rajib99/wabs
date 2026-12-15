@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, notInArray, or } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
 import { getEmbedder, getTranscriber } from "@/lib/ai";
 import { getChannel, MediaTooLargeError } from "@/lib/channel";
@@ -9,7 +9,10 @@ import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches"
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
 import { getNextQuestion, refreshCompletion } from "@/lib/profile";
 import { getSetting, msg } from "@/lib/settings";
-import { declinePhoto, hasAnyPhoto, isExplicitYes, isPhotoRefusal, photoReminder, photoReminderDue } from "@/lib/photos";
+import {
+  approvedPhoto, declinePhoto, deliverWaitingPhotos, hasAnyPhoto, isExplicitYes, isPhotoAsk, isPhotoRefusal, photoReminder, photoReminderDue, photoRequestText, requestPhoto,
+  respondToPhotoRequest, setPhotoConsent, settlePhotoRequests,
+} from "@/lib/photos";
 import { optimizeImage } from "@/lib/image";
 import { getStorage } from "@/lib/storage";
 import { normalizeWalletNumber, toAsciiDigits } from "@/lib/text";
@@ -127,6 +130,9 @@ export async function preflight(messageId: string): Promise<NextAction> {
     return done();
   }
 
+  // They are within reach again: a photo they were allowed to see while they were away goes out first.
+  await deliverWaitingPhotos(phone);
+
   // A greeting after a break: pick up exactly where they left off, without asking whether to continue. With
   // nothing left to ask, it is answered with where their search stands.
   if (m.type === "text" && isGreeting(text)) {
@@ -152,6 +158,7 @@ export async function preflight(messageId: string): Promise<NextAction> {
     const handled = await contactStepReply(m, user, contactStep, gateKey);
     if (handled) return done();
   }
+  if (!contactStep && user.profileComplete && m.type === "text" && (await photoReply(user, text, gateKey))) return done();
 
   if (m.type === "voice") return "voice";
   if (m.type === "image") return "image";
@@ -175,9 +182,52 @@ export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ t
   if (step) return { text: await contactQuestion(step, user), requestPhone: step === "number" };
   const [question] = await questionsFor(phone);
   if (question) return { text: await msg("match_question_to_owner", { question: question.question }), requestPhone: false };
+  const { photoRequests } = schema;
+  const [photoRequest] = await db().select().from(photoRequests).where(and(eq(photoRequests.owner, phone), eq(photoRequests.status, "pending"))).limit(1);
+  if (photoRequest) return { text: await photoRequestText(photoRequest), requestPhone: false };
   const offered = (await visibleMatches(phone)).find((m) => stepFor(m, phone) === "offered");
   if (offered) return { text: await offerText(offered, phone), requestPhone: false };
   return null;
+}
+
+/**
+ * Asking for the other side's photo, and a plain yes or no to one of our photo questions, do not depend on the
+ * LLM: an answer it thanked for but did not record would leave the other side without the photo. Anything longer
+ * or ambiguous goes to the agent. Returns true when it was handled.
+ */
+async function photoReply(user: typeof users.$inferSelect, text: string, gateKey: string): Promise<boolean> {
+  const phone = user.phone;
+  const answer = async (key: Parameters<typeof msg>[0]) => { await sendToUser(phone, await msg(key), { dedupeKey: gateKey, deferOnFailure: true }); return true; };
+
+  if (isPhotoAsk(text)) {
+    const opened = (await visibleMatches(phone)).filter((m) => stepFor(m, phone) !== "offered");
+    if (opened.length !== 1) return false;
+    const res = await requestPhoto(phone, opened[0]!.id);
+    if (!res.ok) return false;
+    return answer(({ sent: "photo_sent_note", waiting: "photo_send_delayed", asked: "photo_request_sent", denied: "photo_denied", no_photo: "photo_none", all_shown: "photo_all_shown" } as const)[res.outcome]);
+  }
+
+  if (text.trim().split(/\s+/).length > 3 || text.includes("?")) return false;
+  const yes = isExplicitYes(text);
+  if (!yes && parseYesNo(text) !== "no") return false;
+  const [last] = await db().select({ text: messages.rawText }).from(messages)
+    .where(and(eq(messages.phone, phone), eq(messages.direction, "outbound"), notInArray(messages.status, ["failed", "skipped_window"])))
+    .orderBy(desc(messages.createdAt)).limit(1);
+  if (!last?.text) return false;
+
+  const { photoRequests } = schema;
+  const pending = await db().select().from(photoRequests).where(and(eq(photoRequests.owner, phone), eq(photoRequests.status, "pending")));
+  for (const req of pending) {
+    if (!last.text.includes(await photoRequestText(req))) continue;
+    const res = await respondToPhotoRequest(phone, req.id, yes, text);
+    if (!res.ok) return false;
+    return answer(({ sent: "photo_allowed_sent", waiting: "photo_allowed_waiting", asked: "photo_request_sent", denied: "photo_refused_ack", no_photo: "photo_none", all_shown: "photo_allowed_sent" } as const)[res.outcome]);
+  }
+  if (user.photoShareConsent == null && last.text.includes(await msg("photo_consent_question")) && (await approvedPhoto(phone))) {
+    const res = await setPhotoConsent(phone, yes, text);
+    return res.ok && answer(yes ? "photo_consent_yes" : "photo_consent_no");
+  }
+  return false;
 }
 
 /** A yes/no about photos is still open (theirs?, who may see it?, a request from a proposal): the agent follows it up. */
@@ -428,6 +478,7 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
   if (answer === "yes") {
     await db().update(schema.photos).set({ ownerConfirmedAt: new Date() }).where(and(eq(schema.photos.phone, phone), isNull(schema.photos.ownerConfirmedAt)));
   }
+  await settlePhotoRequests(phone); // answers requests that were waiting for a photo
   await finishOnboarding(phone, user, [], gateKey);
   return true;
 }

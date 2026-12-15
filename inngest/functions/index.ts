@@ -8,8 +8,8 @@ import {
   askToRetype, contactVoiceReply, documentNotRead, embedMessage, handleImage, isPermanentMediaError, markProcessed, messageText, preflight, storeMedia, transcribeMessage,
 } from "@/lib/conversation/pipeline";
 import { db, schema } from "@/lib/db";
-import { closeMatch, advanceMatch, type MatchState } from "@/lib/matches";
-import { activeUserPhones, findMatches } from "@/lib/matching/find";
+import { closeMatch, advanceMatch, type MatchState, offerToWaitingSide } from "@/lib/matches";
+import { activeUserPhones, findMatches, hasRoomForMatch } from "@/lib/matching/find";
 import { hasOpenPayments, settleVerifiedPayment } from "@/lib/payments";
 import { getSetting, msg } from "@/lib/settings";
 import { eq } from "drizzle-orm";
@@ -108,7 +108,8 @@ export const findMatchesFn = inngest.createFunction(
   {
     id: "find-matches",
     retries: 2,
-    concurrency: { key: "event.data.phone", limit: 1 },
+    // One at a time for everyone: both sides are told at once, so two runs must not give one person two proposals.
+    concurrency: { limit: 1 },
     debounce: { key: "event.data.phone", period: "3s" },
     triggers: [{ event: "profile/completed" }, { event: "profile/updated" }, { event: "matching/run" }],
   },
@@ -141,13 +142,14 @@ export const matchAdvance = inngest.createFunction(
     triggers: [{ event: "match/state.changed" }],
   },
   async ({ event, step }) => {
-    const { matchId, state } = event.data as { matchId: string; state: string };
+    const { matchId, state, opened } = event.data as { matchId: string; state: string; opened?: boolean };
+    if (opened) return; // someone opened the details: only the deadline below starts again
     await step.run("advance", () => advanceMatch(matchId, state));
   },
 );
 
 /** States in which a match waits on someone. Each gets one run that expires the match unless the state moves on first. */
-const WAITING_STATES = ["offered_to_a", "shown_to_a", "offered_to_b", "shown_to_b", "both_interested"];
+const WAITING_STATES = ["offered_to_both", "a_interested", "b_interested", "both_interested", "offered_to_a", "shown_to_a", "offered_to_b", "shown_to_b"];
 
 export const matchExpiry = inngest.createFunction(
   {
@@ -210,6 +212,7 @@ export const outboundQueue = inngest.createFunction(
   { id: "outbound-queue", concurrency: { limit: 1 }, triggers: [{ cron: "*/2 * * * *" }] },
   async ({ step }) => {
     const erased = await step.run("gateway-erasures", () => drainGatewayEraseQueue());
+    await step.run("offer-waiting-side", () => offerToWaitingSide(hasRoomForMatch));
     const flushed = await step.run("flush", () => flushOutboundQueue());
     return { erased, ...flushed };
   },

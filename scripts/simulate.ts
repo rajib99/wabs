@@ -115,10 +115,10 @@ const waitState = (x: string, y: string, state: string, timeout?: number) =>
 
 /** a opens the offer (details only after a yes). Returns the match once a sees the details. */
 async function openOffer(x: string, y: string) {
-  const offered = await waitState(x, y, "offered_to_a");
-  await waitText(offered.userA, "বিস্তারিত জানতে চান");
+  const offered = await waitState(x, y, "offered_to_both");
+  // Both sides are told at once.
+  await Promise.all([offered.userA, offered.userB].map((p) => waitText(p, "বিস্তারিত জানতে চান")));
   await say(offered.userA, "হ্যাঁ");
-  await waitState(x, y, "shown_to_a");
   await waitText(offered.userA, "প্রস্তাবের বিস্তারিত");
   return offered;
 }
@@ -126,13 +126,13 @@ async function openOffer(x: string, y: string) {
 /** From a's open details to both interested: a likes it, b is asked, opens it and likes it too. */
 async function toBothInterested(m: { userA: string; userB: string }) {
   await say(m.userA, "আগ্রহী");
-  await waitState(m.userA, m.userB, "offered_to_b");
+  await waitState(m.userA, m.userB, "a_interested");
   await waitText(m.userB, "আগ্রহ জানিয়েছেন");
   await say(m.userB, "হ্যাঁ");
   await waitText(m.userB, "প্রস্তাবের বিস্তারিত");
   await say(m.userB, "আগ্রহী");
   await waitState(m.userA, m.userB, "both_interested");
-  await waitText(m.userA, "সুখবর");
+  await Promise.all([m.userA, m.userB].map((p) => waitText(p, "সুখবর")));
 }
 
 /** Asks for the number; the payment details come back. */
