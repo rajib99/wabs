@@ -229,9 +229,13 @@ export class MessengerAdapter implements ChannelAdapter {
     form.set("recipient", JSON.stringify({ id: psid }));
     form.set("messaging_type", "RESPONSE");
     form.set("message", JSON.stringify({ attachment: { type: "image", payload: { is_reusable: false } } }));
-    form.set("filedata", new Blob([Buffer.from(image.bytes)], { type: image.mime }), "photo");
+    form.set("filedata", new Blob([Buffer.from(image.bytes)], { type: image.mime }), `photo.${image.mime.split("/")[1] ?? "jpeg"}`);
     const sent = await this.sendMessage({}, form);
-    if (caption) await this.sendMessage({ recipient: { id: psid }, messaging_type: "RESPONSE", message: { text: caption } });
+    // The photo has arrived: a caption that fails must not mark the whole send as failed, or send the photo twice.
+    if (caption) {
+      await this.sendMessage({ recipient: { id: psid }, messaging_type: "RESPONSE", message: { text: caption } })
+        .catch((err) => logger.warn({ err }, "photo caption could not be sent"));
+    }
     return sent;
   }
 

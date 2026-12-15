@@ -63,7 +63,7 @@ async function introductionsToday(phone: string): Promise<number> {
   return (res.rows[0] as { n: number }).n;
 }
 
-/** Proposals in progress for this person: as a, from the start; as b, once they have been asked. */
+/** Proposals in progress for this person. */
 export async function openMatchCount(phone: string): Promise<number> {
   const res = await db().execute(sql`
     SELECT count(*)::int AS n FROM matches
@@ -71,6 +71,13 @@ export async function openMatchCount(phone: string): Promise<number> {
        OR (user_b = ${phone} AND state IN (${sql.join(OPEN_FOR_B.map((st) => sql`${st}`), sql`, `)}))
   `);
   return (res.rows[0] as { n: number }).n;
+}
+
+/** May this person be told about one more proposal now? */
+export async function hasRoomForMatch(phone: string): Promise<boolean> {
+  const [u] = await db().select().from(users).where(eq(users.phone, phone));
+  if (!u || u.blocked || u.status !== "active" || u.matchingPaused) return false;
+  return (await openMatchCount(phone)) < (await getSetting<number>("max_open_matches"));
 }
 
 export type NewMatch = { id: string; score: number };

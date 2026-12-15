@@ -61,7 +61,7 @@ export const TOOL_SCHEMAS = {
     schema: z.object({}),
   },
   request_photo: {
-    description: "The user wants to see the photo of the other party in a match. Asks that party's permission.",
+    description: "The user wants to see the photos, or more photos, of the other party in a match. Sends them if that party agreed, otherwise asks their permission.",
     schema: z.object({ match_id: z.string().uuid() }),
   },
   respond_to_photo_request: {
@@ -69,7 +69,7 @@ export const TOOL_SCHEMAS = {
     schema: z.object({ request_id: z.string().uuid(), allow: z.boolean() }),
   },
   set_photo_consent: {
-    description: "The user answered photo_consent_needed: may a suitable proposal that asks see their photo? allow=true only on an explicit yes.",
+    description: "The user answered photo_consent_needed: may a suitable proposal that opens their details see their photos too? allow=true only on an explicit yes.",
     schema: z.object({ allow: z.boolean() }),
   },
   decline_photo: {

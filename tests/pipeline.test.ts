@@ -189,9 +189,9 @@ describe("sends that fail mid-step", () => {
     const match = await makeMatch(P, OTHER, "proposed");
     const spy = down();
     await expect(advanceMatch(match.id, "proposed")).rejects.toThrow(); // Inngest retries the step
-    spy.mockResolvedValue({ waMessageId: "w2" });
+    spy.mockImplementation(async () => ({ waMessageId: crypto.randomUUID() }));
     await advanceMatch(match.id, "proposed");
-    expect((await getMatch(match.id))!.state).toBe("offered_to_a");
+    expect((await getMatch(match.id))!.state).toBe("offered_to_both");
     expect(spy).toHaveBeenCalled();
   });
   it("during an outage both released numbers stay queued, whichever payer's event retries", async () => {
