@@ -15,7 +15,7 @@ const jsonValue = z.union([z.string(), z.number(), z.array(z.union([z.string(), 
 /** Note: no tool can verify a payment, read another user, or change identity. The phone comes from the server, never from the model. */
 export const TOOL_SCHEMAS = {
   save_answer: {
-    description: "Save one profile answer the user gave, asked or volunteered. Call once per fact.",
+    description: "Save one profile answer the user gave, asked or volunteered. Call once per fact. marital_status is the candidate's own status; preferred_marital_status is which partners they would consider, so an answer about the partner never goes into marital_status.",
     schema: z.object({
       question_key: z.string().min(1),
       value: jsonValue,

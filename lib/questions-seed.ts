@@ -26,6 +26,8 @@ export const QUESTION_SEED = [
   { key: "beauty_rating", bengaliText: "দেখতে কেমন, ১ থেকে ১০-এর মধ্যে নিজে একটি নম্বর দিন (১০ = খুব সুন্দর)।", fieldType: "number", options: { min: 1, max: 10 } },
   { key: "family_details", bengaliText: "পরিবার সম্পর্কে একটু বলুন (বাবা-মা, ভাই-বোন, পারিবারিক অবস্থা)।", fieldType: "text" },
   { key: "preferred_age_range", bengaliText: "কেমন বয়সের পাত্র/পাত্রী চান? (যেমন ২৫ থেকে ৩০)", fieldType: "range" },
+  // A hard filter in both directions (lib/matching/find.ts), not a score: a pair that does not fit is never proposed.
+  { key: "preferred_marital_status", bengaliText: "বিয়ের জন্য কেমন পাত্র/পাত্রী বিবেচনা করবেন: শুধু বিবাহিত (আগে বিয়ে হয়েছিল, এখন তালাকপ্রাপ্ত বা বিধবা/বিপত্নীক), শুধু অবিবাহিত, নাকি দুটোই?", fieldType: "select", options: [opt("previously_married", "শুধু বিবাহিত"), opt("never_married", "শুধু অবিবাহিত"), opt("both", "দুটোই")] },
   { key: "preferred_education", bengaliText: "পাত্র/পাত্রীর শিক্ষাগত যোগ্যতা কেমন হলে ভালো হয়?", fieldType: "multiselect", options: [...EDU, ANY] },
   { key: "preferred_job_type", bengaliText: "পাত্র/পাত্রীর চাকরির ধরন কেমন পছন্দ?", fieldType: "multiselect", options: [...JOB, ANY] },
   { key: "preferred_location", bengaliText: "কোন জেলা বা বিভাগের পাত্র/পাত্রী পছন্দ? যেকোনো হলেও বলুন।", fieldType: "location_list" },

@@ -9,6 +9,9 @@ type Option = { value: string; label: string };
 
 export const CONFIDENT = 0.8;
 
+/** Which marital status the partner may have: previously_married, never_married or both. A hard matching filter. */
+export const MARITAL_WISH_KEY = "preferred_marital_status";
+
 /** A key counts as answered when confident, or when a low-confidence answer has already been confirmed once. */
 export const isSettled = (a: Pick<Answer, "confidence" | "confirmAskedAt"> | undefined) =>
   !!a && (a.confidence >= CONFIDENT || a.confirmAskedAt != null);
@@ -44,7 +47,10 @@ export const answersToValues = (rows: Pick<Answer, "questionKey" | "value">[]) =
 export function pendingQuestions(questions: Question[], answers: Answer[]): Question[] {
   const byKey = new Map(answers.map((a) => [a.questionKey, a]));
   const values = answersToValues(answers);
-  return questions.filter((q) => q.active && !isSettled(byKey.get(q.key)) && conditionMet(q.askCondition, values));
+  const pending = questions.filter((q) => q.active && !isSettled(byKey.get(q.key)) && conditionMet(q.askCondition, values));
+  // A profile reopened for the marital wish owes only that: optional questions they skipped earlier are not brought up again.
+  const required = pending.filter((q) => q.required);
+  return required.length === 1 && required[0]!.key === MARITAL_WISH_KEY ? required : pending;
 }
 
 export async function getNextQuestion(phone: string): Promise<Question | null> {
@@ -164,6 +170,11 @@ export async function saveAnswer(args: {
     },
   });
 
+  // A changed wish replaces an earlier "no divorcees" style dealbreaker, which would otherwise keep filtering.
+  if (args.questionKey === MARITAL_WISH_KEY && existing && changed) {
+    await d.delete(schema.preferences).where(and(eq(schema.preferences.phone, args.phone), eq(schema.preferences.field, "marital_status")));
+  }
+
   const mirror: Partial<typeof schema.users.$inferInsert> = {};
   if (args.questionKey === "name") mirror.name = parsed.value as string;
   if (args.questionKey === "gender") mirror.gender = parsed.value as string;
@@ -172,6 +183,15 @@ export async function saveAnswer(args: {
 
   const completion = await refreshCompletion(args.phone);
   return { ok: true, stored: true, profileChanged: changed, ...completion };
+}
+
+/**
+ * People who finished before the marital status wish existed still owe that answer, and it decides whom they are
+ * proposed to. Reopens such a profile so the question is asked; returns false when there is nothing to ask.
+ */
+export async function reopenForMaritalWish(phone: string): Promise<boolean> {
+  const missing = pendingQuestions(await loadQuestions(), await loadAnswers(phone)).some((q) => q.key === MARITAL_WISH_KEY && q.required);
+  return missing && !(await refreshCompletion(phone)).profileComplete;
 }
 
 /** Re-evaluates completion. `profileCompleted` is true only on the transition to complete. */

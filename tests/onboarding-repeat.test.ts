@@ -266,6 +266,38 @@ describe("every answer is saved before the conversation moves on", () => {
   });
 });
 
+describe("people who finished before the marital wish question", () => {
+  it("are asked it on their next hi, once, and not while a proposal is open", async () => {
+    const { sql } = await import("drizzle-orm");
+    await makeUser(P, "male", {}, { photoDeclined: true });
+    await db().execute(sql`DELETE FROM profile_answers WHERE phone = ${P} AND question_key = 'preferred_marital_status'`);
+    await makeUser(OTHER, "female");
+    const m = await makeMatch(P, OTHER, "a_interested");
+    await say("hi");
+    expect((await outbound(P)).at(-1)).not.toContain("শুধু অবিবাহিত");
+    expect((await me()).profileComplete).toBe(true);
+    await db().delete(schema.matches).where(eq(schema.matches.id, m.id));
+    await say("hi");
+    expect((await outbound(P)).at(-1)).toContain("শুধু অবিবাহিত");
+    expect((await me()).profileComplete).toBe(false);
+    const { saveAnswer } = await import("@/lib/profile");
+    const res = await saveAnswer({ phone: P, questionKey: "preferred_marital_status", value: "শুধু অবিবাহিত", source: "asked", confidence: 0.95 });
+    expect(res).toMatchObject({ ok: true, profileCompleted: true });
+    await say("hi");
+    expect((await outbound(P)).at(-1)).not.toContain("শুধু অবিবাহিত");
+  });
+  it("the migration adds the same question, right after the preferred age", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { sql } = await import("drizzle-orm");
+    const all = () => db().select().from(schema.questions).orderBy(schema.questions.order);
+    const strip = (q: Awaited<ReturnType<typeof all>>[number]) => ({ ...q, order: 0 });
+    const seeded = await all();
+    await db().execute(sql`DELETE FROM questions WHERE key = 'preferred_marital_status'`);
+    for (let i = 0; i < 2; i++) await db().execute(sql.raw(readFileSync("drizzle/0017_preferred_marital_status.sql", "utf8")));
+    expect((await all()).map(strip)).toEqual(seeded.map(strip));
+  });
+});
+
 describe("migration 0015", () => {
   it("brings stored default texts up to date once, and leaves admin edits alone", async () => {
     const { readFileSync } = await import("node:fs");
