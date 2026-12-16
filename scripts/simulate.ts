@@ -171,12 +171,13 @@ async function main() {
 
   const d = db();
   await d.delete(schema.users).where(like(schema.users.phone, `${PREFIX}%`));
-  const saved = await Promise.all(["bkash_number", "call_followup_seconds", "match_response_timeout_seconds", "rate_limit_per_minute", "max_open_matches"].map(async (k) => [k, await getSetting(k)] as const));
+  const saved = await Promise.all(["bkash_number", "call_followup_seconds", "match_response_timeout_seconds", "rate_limit_per_minute", "max_open_matches", "voice_enabled"].map(async (k) => [k, await getSetting(k)] as const));
   await setSetting("bkash_number", "01700000000");
   await setSetting("rate_limit_per_minute", 10_000); // bots reply far faster than people; the flood test restores a real limit
   await setSetting("match_response_timeout_seconds", 3600);
   // Each couple is checked as its own pair: let every pair be proposed at once.
   await setSetting("max_open_matches", 10);
+  await setSetting("voice_enabled", true); // couple 6 uses the sample voice notes
 
   const qs = await d.select().from(schema.questions);
   const questions = new Map(qs.map((q) => [q.key, q.bengaliText]));

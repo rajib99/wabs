@@ -310,7 +310,39 @@ describe("contact number step", () => {
     expect(await step("ছবি কে কে দেখবে?")).toBe("agent");
     expect(await user()).toMatchObject({ photoStepDone: false, photoShareConsent: null });
   });
-  it("a typed number is accepted but must be checked by an admin before matching", async () => {
+  it("a typed number is approved automatically and matching starts", async () => {
+    await answeredAll();
+    await step("আমার নম্বর ০১৭১২৩৪৫৬৭৮");
+    expect(await user()).toMatchObject({ contactPhone: "+8801712345678", contactPhoneVerified: true, contactPhoneSource: "typed" });
+    expect(await db().select().from(schema.escalations)).toHaveLength(0);
+    await step("হ্যাঁ");
+    expect(sentEvents().some((ev) => ev.name === "profile/updated" && ev.data.phone === KEY)).toBe(true);
+    await step("পরে");
+    expect(sends().some((s) => s.message.text?.includes("যাচাই"))).toBe(false);
+  });
+  it("numbers already waiting are approved, but not ones an admin un-verified or while the setting is off", async () => {
+    const { approveWaitingNumbers } = await import("@/lib/conversation/contact");
+    const { setSetting } = await import("@/lib/settings");
+    await makeUser(KEY, "male", {}, { contactPhone: "+8801712345678", contactPhoneVerified: false, contactPhoneSource: "typed" });
+    await makeUser("fb:222", "female", {}, { contactPhone: "+8801812345678", contactPhoneVerified: false, contactPhoneSource: "typed" });
+    await db().insert(schema.escalations).values([
+      { phone: KEY, kind: "verify_phone", reason: "x" }, { phone: KEY, kind: "human", reason: "x" },
+      { phone: "fb:222", kind: "verify_phone", reason: "x", status: "resolved" },
+    ]);
+    await setSetting("auto_approve_numbers", false);
+    expect(await approveWaitingNumbers()).toEqual([]);
+    await setSetting("auto_approve_numbers", true);
+    expect(await approveWaitingNumbers()).toEqual([KEY]);
+    expect(await approveWaitingNumbers()).toEqual([]);
+    expect((await user()).contactPhoneVerified).toBe(true);
+    const [other] = await db().select().from(schema.users).where(eq(schema.users.phone, "fb:222"));
+    expect(other!.contactPhoneVerified).toBe(false);
+    const open = await db().select().from(schema.escalations).where(eq(schema.escalations.status, "open"));
+    expect(open.map((e) => e.kind)).toEqual(["human"]);
+  });
+  it("with automatic approval off, a typed number must be checked by an admin before matching", async () => {
+    const { setSetting } = await import("@/lib/settings");
+    await setSetting("auto_approve_numbers", false);
     await answeredAll();
     await step("আমার নম্বর ০১৭১২৩৪৫৬৭৮");
     expect(await user()).toMatchObject({ contactPhone: "+8801712345678", contactPhoneVerified: false, contactPhoneSource: "typed" });

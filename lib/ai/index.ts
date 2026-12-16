@@ -1,4 +1,4 @@
-import { env } from "@/lib/env";
+import { ConfigError, env } from "@/lib/env";
 import { DeepSeekProvider } from "./deepseek";
 import { E5Embedder, MockEmbedder } from "./embedder";
 import { MockLLMProvider } from "./mock-llm";
@@ -18,6 +18,10 @@ export function getLLM(): LLMProvider {
 }
 
 export function getTranscriber(): Transcriber {
+  // The mock only knows the sample files: on a live channel every real voice note would look "unclear".
+  if (env.transcriber() === "mock" && env.channel() !== "mock") {
+    throw new ConfigError(`TRANSCRIBER=mock cannot understand real voice notes on CHANNEL=${env.channel()}: set TRANSCRIBER=groq and GROQ_API_KEY`);
+  }
   return (ai.transcriber ??= env.transcriber() === "groq" ? new GroqTranscriber() : new MockTranscriber());
 }
 

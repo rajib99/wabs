@@ -42,6 +42,7 @@ export const DEFAULT_MESSAGES = {
   bot_resumed: "এখন আবার BS (স্বয়ংক্রিয় AI সহকারী) আপনার সঙ্গে কথা বলছে।",
   check_in_hint: "মাঝে মাঝে \"হাই\" লিখে আমাদের মনে করিয়েও দিতে পারেন।",
   voice_before_consent: "শুরু করার আগের এই ধাপে দয়া করে লিখে উত্তর দিন।",
+  voice_not_supported: "দুঃখিত, আমাদের AI এখনো ভয়েস মেসেজ বুঝতে পারে না। দয়া করে আপনার কথাটি লিখে পাঠান।",
   voice_unclear: "দুঃখিত, ভয়েস মেসেজটি ঠিকমতো বুঝতে পারিনি। দয়া করে লিখে জানান অথবা আবার পাঠান।",
   file_too_large: "দুঃখিত, ফাইলটি অনেক বড়। ১৬ এমবি-র ছোট ফাইল পাঠান।",
   photo_received: "ছবি পেয়েছি, ধন্যবাদ। পাঠানো ছবি কি আপনার (বা যাঁর জন্য পাত্র/পাত্রী খুঁজছেন তাঁর) প্রোফাইল ছবি? \"হ্যাঁ\" বা \"না\" লিখুন।",
@@ -152,6 +153,10 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   photo_reminder_hours: 24,
   // Photos sent with the match details, and again each time someone asks for more.
   photos_per_batch: 5,
+  // Typed contact numbers are accepted without an admin phoning them first. false = they wait in the admin inbox.
+  auto_approve_numbers: true,
+  // Off: a voice note gets "please type" and is never downloaded or sent anywhere. On needs TRANSCRIBER=groq and a (paid) Groq key.
+  voice_enabled: false,
   min_transcript_chars: 4,
   // Approved Meta template names used outside the 24-hour window. Empty = message is skipped and logged.
   templates: { match_intro: "", match_update: "", payment_reminder: "", contact_release: "" },

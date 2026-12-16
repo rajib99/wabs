@@ -29,7 +29,7 @@ export const users = pgTable("users", {
   profileComplete: boolean("profile_complete").notNull().default(false),
   profileCompletedAt: ts("profile_completed_at"),
   lastInboundAt: ts("last_inbound_at"),
-  // E.164 number released to a paid match. Channel-provided numbers are verified; typed ones need an admin.
+  // E.164 number released to a paid match. Channel-provided numbers are verified; typed ones need an admin unless auto_approve_numbers is on.
   contactPhone: text("contact_phone"),
   contactPhoneVerified: boolean("contact_phone_verified").notNull().default(false),
   contactPhoneSource: text("contact_phone_source"), // channel | messenger_profile | typed

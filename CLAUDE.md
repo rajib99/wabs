@@ -9,7 +9,7 @@ Rules:
 - Any work over a few seconds runs as an Inngest function with steps.
 - Put the LLM and transcriber behind interfaces (`LLMProvider`, `Transcriber`) so providers can be swapped by env.
 - Build so the app runs end-to-end with no third-party secrets except DATABASE_URL and the LLM key: use a MockChannelAdapter, an /admin/simulator chat page, and a local file store in development, all selected by env vars; validate each secret only when its feature is first used.
-- `users.phone` is the channel identity: E.164 on WhatsApp and the simulator, `fb:<PSID>` on Messenger. The number released after payment is always `users.contact_phone`, and only when `contact_phone_verified`. Never treat typed text as a verified number.
+- `users.phone` is the channel identity: E.164 on WhatsApp and the simulator, `fb:<PSID>` on Messenger. The number released after payment is always `users.contact_phone`, and only when `contact_phone_verified`. A typed number is approved automatically while the `auto_approve_numbers` setting is on (the owner's choice); when it is off, it needs an admin check.
 - All user-facing text is Bengali.
 - The LLM never decides matches; deterministic code does.
 - Never send one user's phone number to another except through the payment flow.

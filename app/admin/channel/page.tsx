@@ -3,6 +3,7 @@ import { ActionForm } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, PageTitle } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
+import { voiceStatus } from "@/lib/ai/transcriber";
 import { requireRole } from "@/lib/admin-auth";
 import { messengerStatus } from "@/lib/channel/messenger";
 import { sessionState } from "@/lib/channel/openwa-session";
@@ -16,6 +17,13 @@ import { LiveStatus } from "./live";
 
 export const dynamic = "force-dynamic";
 
+const VOICE_PROBLEM = {
+  mock: "সার্ভারের .env ফাইলে TRANSCRIBER=mock আছে। TRANSCRIBER=groq করুন এবং GROQ_API_KEY দিন।",
+  no_key: "সার্ভারের .env ফাইলে GROQ_API_KEY দেওয়া নেই।",
+  bad_key: "GROQ_API_KEY সঠিক নয় বা বাতিল হয়েছে। নতুন কী দিন।",
+  unreachable: "Groq থেকে ঠিকমতো সাড়া পাওয়া যায়নি। একটু পরে পাতাটি আবার খুলুন।",
+} as const;
+
 export default async function ChannelPage() {
   await requireRole("owner");
   const channel = env.channel();
@@ -25,6 +33,7 @@ export default async function ChannelPage() {
   const llm = env.llmProvider();
   const openwa = channel === "openwa" ? await sessionState() : null;
   const messenger = channel === "messenger" ? await messengerStatus() : null;
+  const voice = channel === "mock" || !(await getSetting<boolean>("voice_enabled")) ? null : await voiceStatus();
   const events = await db().select().from(schema.auditLog)
     .where(or(like(schema.auditLog.action, "session.%"), like(schema.auditLog.action, "messenger.%"), like(schema.auditLog.action, "conversation.human_takeover")))
     .orderBy(desc(schema.auditLog.createdAt)).limit(10);
@@ -34,6 +43,11 @@ export default async function ChannelPage() {
       <PageTitle>চ্যানেল</PageTitle>
       <Card className="flex flex-wrap items-center gap-2"><span>চ্যানেল:</span><Badge>{channel}</Badge><span>LLM:</span><Badge>{llm}</Badge></Card>
       {llm === "mock" && channel !== "mock" && <Card role="alert" className="border-destructive">LLM_PROVIDER=mock আসল মানুষের সঙ্গে কথা বলতে পারে না। DeepSeek কী দিন।</Card>}
+      {voice && (
+        <Card role={voice.ok ? undefined : "alert"} className={voice.ok ? undefined : "border-destructive"}>
+          {voice.ok ? "ভয়েস মেসেজ: চালু আছে" : `ভয়েস মেসেজ বোঝা যাচ্ছে না। ${VOICE_PROBLEM[voice.reason!]}${voice.error ? ` (${voice.error})` : ""}`}
+        </Card>
+      )}
 
       {channel === "messenger" && (
         <Card className="flex flex-col gap-3">

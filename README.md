@@ -43,10 +43,10 @@ BS talks to people through your Facebook Page. Messenger identifies people by a 
 
 1. 18+ check and privacy consent (deterministic, no AI).
 2. The profile questions: the system asks the first one right after consent, the agent the rest. Ready-made biodatas are not read; a file someone sends gets a polite request to answer the questions instead, and is not downloaded. Images are only ever profile photos.
-3. The contact number (share button or typed; typed numbers wait for an admin check), then "does this number have WhatsApp?" (`users.contact_has_whatsapp`). Matching starts after this.
+3. The contact number (share button or typed; typed numbers are approved automatically unless that is turned off in the settings), then "does this number have WhatsApp?" (`users.contact_has_whatsapp`). Matching starts after this.
 
 - **Shared with the button:** the number comes from the person's Facebook profile and is treated as verified.
-- **Typed instead:** it lands in the admin inbox as **নম্বর যাচাই**. That person is not matched until someone phones the number and presses **ফোন করে যাচাই করেছি**.
+- **Typed instead:** it is approved automatically, without anyone confirming that it belongs to the person. To check numbers by hand, turn off `auto_approve_numbers` on the admin settings page: typed numbers then land in the admin inbox as **নম্বর যাচাই**, and that person is not matched until someone phones the number and presses **ফোন করে যাচাই করেছি**.
 
 ### Setup
 
@@ -56,7 +56,7 @@ BS talks to people through your Facebook Page. Messenger identifies people by a 
    - **Advanced:** turn on **Require App Secret**.
    - **Basic:** set **Privacy Policy URL** to `https://biyeshadi.live/privacy` and **Data Deletion Instructions URL** to `https://biyeshadi.live/data-deletion`.
 4. **Page token:** in Business Settings, create a **System User**, give it the Page, and generate a long-lived Page token with `pages_messaging`. Add `page_utility_messaging` if you will use utility templates.
-5. **`.env`:** set `CHANNEL=messenger`, the `MESSENGER_*` values and `PUBLIC_URL`, plus the DeepSeek and Groq keys.
+5. **`.env`:** set `CHANNEL=messenger`, the `MESSENGER_*` values and `PUBLIC_URL`, plus the DeepSeek key. Voice notes are off by default (BS asks people to type); to turn them on, set `TRANSCRIBER=groq` and `GROQ_API_KEY`, then tick the voice box on the admin settings page.
 6. **Webhook:** deploy, then set the Messenger webhook to `https://biyeshadi.live/api/messenger/webhook` with your `MESSENGER_VERIFY_TOKEN`.
 7. **Page menu:** in `/admin/channel`, press **Messenger সেটআপ প্রয়োগ করুন**. This sets Get Started, the greeting and the menu, and subscribes the app to the Page's events.
 8. **Response mode:** in Page Settings → Advanced Messaging, set the response mode to **Hybrid** (bot plus humans).

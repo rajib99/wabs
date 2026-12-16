@@ -14,10 +14,10 @@ const hours = (s: number) => Math.round((s / 3600) * 1000) / 1000;
 
 export default async function SettingsPage() {
   await requireRole("owner");
-  const [threshold, limit, maxOpen, weights, resp, payWait, followup, minAge] = await Promise.all([
+  const [threshold, limit, maxOpen, weights, resp, payWait, followup, minAge, autoApprove, voiceEnabled] = await Promise.all([
     getSetting<number>("match_threshold"), getSetting<number>("daily_intro_limit"), getSetting<number>("max_open_matches"), getSetting<FieldRule[]>("match_weights"),
     getSetting<number>("match_response_timeout_seconds"), getSetting<number>("payment_timeout_seconds"), getSetting<number>("call_followup_seconds"),
-    getSetting<{ male: number; female: number }>("min_match_age"),
+    getSetting<{ male: number; female: number }>("min_match_age"), getSetting<boolean>("auto_approve_numbers"), getSetting<boolean>("voice_enabled"),
   ]);
   const num = (name: string, label: string, value: number, step = "1") => (
     <label className="flex flex-col gap-1 text-sm">{label}<Input type="number" name={name} defaultValue={value} step={step} min="0" required /></label>
@@ -52,6 +52,20 @@ export default async function SettingsPage() {
             {num("min_age_male", "পুরুষ", minAge.male)}
             {num("min_age_female", "নারী", minAge.female)}
           </div>
+        </Card>
+        <Card className="flex flex-col gap-3">
+          <h2 className="font-medium">ফোন নম্বর</h2>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="auto_approve_numbers" defaultChecked={autoApprove} />লিখে দেওয়া নম্বর নিজে থেকেই অনুমোদন হবে
+          </label>
+          <p className="text-sm text-muted-foreground">বন্ধ করলে নতুন নম্বর ইনবক্সে আসবে এবং ফোন করে যাচাই না করা পর্যন্ত প্রস্তাব খোঁজা শুরু হবে না।</p>
+        </Card>
+        <Card className="flex flex-col gap-3">
+          <h2 className="font-medium">ভয়েস মেসেজ</h2>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="voice_enabled" defaultChecked={voiceEnabled} />ভয়েস মেসেজ লেখায় রূপান্তর করে বুঝবে
+          </label>
+          <p className="text-sm text-muted-foreground">বন্ধ থাকলে BS লিখে পাঠাতে বলে, কোনো খরচ নেই। চালু করতে সার্ভারে Groq কী লাগবে।</p>
         </Card>
         <Button className="self-start">সংরক্ষণ</Button>
       </ActionForm>

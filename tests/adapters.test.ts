@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeepSeekProvider } from "@/lib/ai/deepseek";
-import { GroqTranscriber } from "@/lib/ai/transcriber";
+import { audioFormat, GroqTranscriber, isPermanentTranscribeError, voiceStatus } from "@/lib/ai/transcriber";
 import { MediaTooLargeError } from "@/lib/channel";
 import { verifyWhatsAppSignature, WhatsAppCloudAdapter } from "@/lib/channel/whatsapp";
 import { TOOL_DEFINITIONS } from "@/lib/conversation/tools";
@@ -91,6 +91,35 @@ describe("GroqTranscriber", () => {
     const body = seen[2]!.body.toString();
     expect(body).toContain("whisper-large-v3");
     expect(body).toMatch(/name="language"\r\n\r\nbn/);
+    vi.unstubAllEnvs();
+  });
+  it("names the file by its content, so Messenger's MP4 voice notes are decoded whatever their label", async () => {
+    const mp4 = new Uint8Array([0, 0, 0, 24, ...Buffer.from("ftypM4A ")]);
+    for (const mime of ["audio/mp4", "video/mp4", "application/octet-stream", "audio/aac"]) expect(audioFormat(mp4, mime).ext).toBe("m4a");
+    expect(audioFormat(new Uint8Array(Buffer.from("OggS")), "application/octet-stream").ext).toBe("ogg");
+    expect(audioFormat(new Uint8Array([0xff, 0xfb, 0x90]), "x").ext).toBe("mp3");
+    expect(audioFormat(new Uint8Array([0xff, 0xf1, 0x50]), "x").ext).toBe("m4a");
+    expect(audioFormat(new Uint8Array([1]), "audio/aac").ext).toBe("m4a");
+    handler = () => ({ json: { text: "আমার বয়স ২৮", duration: 2 } });
+    await new GroqTranscriber().transcribe(mp4, "application/octet-stream");
+    expect(seen.at(-1)!.body.toString()).toContain('filename="voice.m4a"');
+    vi.unstubAllEnvs();
+  });
+  it("tells the admin why voice is not working", async () => {
+    vi.stubEnv("TRANSCRIBER", "groq");
+    handler = () => ({ json: { id: "whisper-large-v3" } });
+    expect(await voiceStatus()).toEqual({ ok: true });
+    handler = () => ({ status: 401, json: {} });
+    expect(await voiceStatus()).toMatchObject({ ok: false, reason: "bad_key" });
+    const err = await new GroqTranscriber().transcribe(new Uint8Array([1]), "audio/ogg").catch((e: unknown) => e);
+    expect(isPermanentTranscribeError(err)).toBe(true);
+    vi.stubEnv("GROQ_API_KEY", "");
+    expect(await voiceStatus()).toMatchObject({ ok: false, reason: "no_key" });
+    vi.stubEnv("TRANSCRIBER", "mock");
+    expect(await voiceStatus()).toMatchObject({ ok: false, reason: "mock" });
+    vi.stubEnv("CHANNEL", "messenger");
+    const { getTranscriber } = await import("@/lib/ai");
+    expect(() => getTranscriber()).toThrow(/TRANSCRIBER=groq/);
     vi.unstubAllEnvs();
   });
   it("gives up after max attempts and does not retry other errors", async () => {

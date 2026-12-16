@@ -306,6 +306,8 @@ export async function saveMatchingSettingsAction(form: FormData): Promise<Action
       max_open_matches: z.number().int().min(1).max(20).parse(num(form, "max_open_matches")),
       payment_timeout_seconds: Math.round(z.number().positive().parse(num(form, "payment_hours")) * 3600),
       call_followup_seconds: Math.round(z.number().positive().parse(num(form, "call_followup_hours")) * 3600),
+      voice_enabled: form.get("voice_enabled") === "on",
+      auto_approve_numbers: form.get("auto_approve_numbers") === "on",
       min_match_age: {
         male: z.number().int().min(18).parse(num(form, "min_age_male")),
         female: z.number().int().min(18).parse(num(form, "min_age_female")),
