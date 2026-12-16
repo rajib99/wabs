@@ -160,6 +160,43 @@ describe("age gate and consent", () => {
   });
 });
 
+describe("voice turned off", () => {
+  const NOTICE = "ভয়েস মেসেজ বুঝতে পারে না";
+  const step = async (text: string) => preflight((await inbound(P, text)).id);
+  it("asks to type, in every stage, without downloading or calling the AI", async () => {
+    await step("হাই");
+    const early = await inbound(P, "", "voice", { mediaId: "v1" });
+    expect(await preflight(early.id)).toBe("done");
+    expect((await outbound(P)).at(-1)).toContain(NOTICE);
+    await db().update(schema.users).set({ status: "active", consentAt: new Date() }).where(eq(schema.users.phone, P));
+    const later = await inbound(P, "", "voice", { mediaId: "v2" });
+    expect(await preflight(later.id)).toBe("done");
+    expect((await outbound(P)).filter((t) => t.includes(NOTICE))).toHaveLength(2);
+    const [row] = await db().select().from(schema.messages).where(eq(schema.messages.id, later.id));
+    expect(row!.mediaKey).toBeNull();
+    expect(row!.processedAt).not.toBeNull();
+    // The notice does not hide the question before it from the agent.
+    const { loadHistory } = await import("@/lib/conversation/context");
+    expect((await loadHistory(P, later.id)).items.some((h) => h.content.includes(NOTICE))).toBe(false);
+  });
+  it("a typed yes after the notice still answers the photo question before it", async () => {
+    await makeUser(P, "male", {}, { photoShareConsent: null });
+    await db().insert(schema.photos).values({ phone: P, r2Key: "t/v.jpg", ownerConfirmedAt: new Date(), approvedByAdmin: true });
+    const { msg } = await import("@/lib/settings");
+    await db().insert(schema.messages).values({ phone: P, direction: "outbound", type: "text", rawText: await msg("photo_consent_question"), status: "sent", createdAt: new Date(Date.now() - 1000) });
+    const v = await inbound(P, "", "voice", { mediaId: "v1" });
+    expect(await preflight(v.id)).toBe("done");
+    await step("হ্যাঁ");
+    expect((await user())!.photoShareConsent).toBe(true);
+  });
+  it("is transcribed again once turned on", async () => {
+    await makeUser(P, "male");
+    await setSetting("voice_enabled", true);
+    const m = await inbound(P, "", "voice", { mediaId: "v1" });
+    expect(await preflight(m.id)).toBe("voice");
+  });
+});
+
 describe("sends that fail mid-step", () => {
   const down = () => vi.spyOn(MockChannelAdapter.prototype, "sendText").mockRejectedValue(new Error("session down"));
   afterEach(() => vi.restoreAllMocks());

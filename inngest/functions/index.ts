@@ -1,6 +1,7 @@
 import { NonRetriableError } from "inngest";
 import { inngest } from "@/inngest/client";
 import { runAgentTurn } from "@/lib/conversation/agent";
+import { approveWaitingNumbers } from "@/lib/conversation/contact";
 import { askForNotifications } from "@/lib/conversation/notify";
 import { flushOutboundQueue, sendQueued, sendToUser } from "@/lib/conversation/outbound";
 import { drainGatewayEraseQueue } from "@/lib/safety";
@@ -13,6 +14,11 @@ import { activeUserPhones, findMatches, hasRoomForMatch } from "@/lib/matching/f
 import { hasOpenPayments, settleVerifiedPayment } from "@/lib/payments";
 import { getSetting, msg } from "@/lib/settings";
 import { eq } from "drizzle-orm";
+
+/** Retrying a permanent error only delays the reply. */
+const stopIfPermanent = (err: unknown): never => {
+  throw isPermanentMediaError(err) ? new NonRetriableError((err as Error).message, { cause: err }) : err;
+};
 
 /** Every inbound message, per-user in order. Step outputs carry ids and flags, never message text. */
 export const waMessageReceived = inngest.createFunction(
@@ -39,9 +45,7 @@ export const waMessageReceived = inngest.createFunction(
       let stored = false;
       try {
         // Only network hiccups are worth a retry; a refused link or missing storage settings fail at once.
-        stored = await step.run("store-image", () => storeMedia(messageId, "photos").catch((err) => {
-          throw isPermanentMediaError(err) ? new NonRetriableError(err.message, { cause: err }) : err;
-        }));
+        stored = await step.run("store-image", () => storeMedia(messageId, "photos").catch(stopIfPermanent));
       } catch {
         await step.run("image-fallback", async () => sendToUser(phone, await msg("fallback"), { dedupeKey: `fallback-${messageId}` }));
         return { action, stored };
@@ -54,9 +58,9 @@ export const waMessageReceived = inngest.createFunction(
     if (action === "voice") {
       let usable = false;
       try {
-        const stored = await step.run("store-voice", () => storeMedia(messageId, "voice"));
+        const stored = await step.run("store-voice", () => storeMedia(messageId, "voice").catch(stopIfPermanent));
         if (!stored) return { action, stored };
-        usable = await step.run("transcribe", () => transcribeMessage(messageId));
+        usable = await step.run("transcribe", () => transcribeMessage(messageId).catch(stopIfPermanent));
       } catch {
         usable = false; // retries exhausted
       }
@@ -212,6 +216,8 @@ export const outboundQueue = inngest.createFunction(
   { id: "outbound-queue", concurrency: { limit: 1 }, triggers: [{ cron: "*/2 * * * *" }] },
   async ({ step }) => {
     const erased = await step.run("gateway-erasures", () => drainGatewayEraseQueue());
+    const approved = await step.run("approve-waiting-numbers", () => approveWaitingNumbers());
+    if (approved.length) await step.sendEvent("numbers-approved", approved.map((phone) => ({ name: "profile/updated", data: { phone } })));
     await step.run("offer-waiting-side", () => offerToWaitingSide(hasRoomForMatch));
     const flushed = await step.run("flush", () => flushOutboundQueue());
     return { erased, ...flushed };

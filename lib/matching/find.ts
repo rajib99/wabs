@@ -87,7 +87,7 @@ export async function findMatches(phone: string): Promise<NewMatch[]> {
   const d = db();
   const [me] = await d.select().from(users).where(eq(users.phone, phone));
   if (!me || me.blocked || me.status !== "active" || !me.profileComplete || !me.gender) return [];
-  if (!me.contactPhone || !me.contactPhoneVerified) return []; // starts once an admin has checked a typed number
+  if (!me.contactPhone || !me.contactPhoneVerified) return []; // a typed number may be waiting for an admin check
   if (me.matchingPaused) return []; // talking to someone; resumes when they ask for more proposals
 
   const [rules, threshold, dailyLimit, minAges, maxOpen] = await Promise.all([

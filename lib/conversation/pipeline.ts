@@ -1,6 +1,8 @@
-import { and, desc, eq, isNull, ne, notInArray, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, notInArray, or, notLike } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
-import { getEmbedder, getTranscriber } from "@/lib/ai";
+import { VOICE_NOTICE_KEY } from "@/lib/conversation/context";
+import { getEmbedder, getTranscriber, type Transcription } from "@/lib/ai";
+import { isPermanentTranscribeError } from "@/lib/ai/transcriber";
 import { getChannel, MediaTooLargeError } from "@/lib/channel";
 import { isConfigError } from "@/lib/env";
 import { db, schema } from "@/lib/db";
@@ -44,6 +46,11 @@ export async function preflight(messageId: string): Promise<NextAction> {
   const gateKey = `gate-${messageId}`;
   const done = async (): Promise<NextAction> => { await markProcessed(messageId); return "done"; };
 
+  const voiceNotSupported = async () => {
+    await sendToUser(phone, await msg("voice_not_supported"), { dedupeKey: `${VOICE_NOTICE_KEY}${messageId}`, deferOnFailure: true });
+    return done();
+  };
+
   if (text && isStopCommand(text)) {
     await eraseUser(phone);
     await sendStopConfirmation(phone);
@@ -83,6 +90,7 @@ export async function preflight(messageId: string): Promise<NextAction> {
       await sendToUser(phone, await msg("welcome_age_gate"), { dedupeKey: gateKey, deferOnFailure: true });
       return done();
     }
+    if (m.type === "voice" && !(await getSetting<boolean>("voice_enabled"))) return voiceNotSupported();
     if (!text) {
       await sendToUser(phone, await msg("voice_before_consent"), { dedupeKey: gateKey, deferOnFailure: true });
       return done();
@@ -132,6 +140,8 @@ export async function preflight(messageId: string): Promise<NextAction> {
 
   // They are within reach again: a photo they were allowed to see while they were away goes out first.
   await deliverWaitingPhotos(phone);
+
+  if (m.type === "voice" && !(await getSetting<boolean>("voice_enabled"))) return voiceNotSupported();
 
   // A greeting after a break: pick up exactly where they left off, without asking whether to continue. With
   // nothing left to ask, it is answered with where their search stands.
@@ -211,7 +221,8 @@ async function photoReply(user: typeof users.$inferSelect, text: string, gateKey
   const yes = isExplicitYes(text);
   if (!yes && parseYesNo(text) !== "no") return false;
   const [last] = await db().select({ text: messages.rawText }).from(messages)
-    .where(and(eq(messages.phone, phone), eq(messages.direction, "outbound"), notInArray(messages.status, ["failed", "skipped_window"])))
+    .where(and(eq(messages.phone, phone), eq(messages.direction, "outbound"), notInArray(messages.status, ["failed", "skipped_window"]),
+      or(isNull(messages.dedupeKey), notLike(messages.dedupeKey, `${VOICE_NOTICE_KEY}%`))))
     .orderBy(desc(messages.createdAt)).limit(1);
   if (!last?.text) return false;
 
@@ -274,8 +285,8 @@ export async function storeMedia(messageId: string, folder: "voice" | "photos"):
   }
 }
 
-/** Errors that a retry cannot fix: missing settings, or a download the channel refused. Retrying them only delays the reply. */
-export const isPermanentMediaError = (err: unknown) => isConfigError(err) || (err instanceof Error && err.name === "PermanentMediaError");
+/** Errors that a retry cannot fix: missing settings, a download the channel refused, or audio the transcriber refused. Retrying them only delays the reply. */
+export const isPermanentMediaError = (err: unknown) => isConfigError(err) || isPermanentTranscribeError(err) || (err instanceof Error && err.name === "PermanentMediaError");
 
 /** Returns true when there is usable text to continue with. */
 export async function transcribeMessage(messageId: string): Promise<boolean> {
@@ -284,7 +295,14 @@ export async function transcribeMessage(messageId: string): Promise<boolean> {
   if (!m?.mediaKey) return false;
   if (m.transcript) return true;
   const file = await getStorage().get(m.mediaKey);
-  const result = await getTranscriber().transcribe(file.bytes, file.mime);
+  let result: Transcription;
+  try {
+    result = await getTranscriber().transcribe(file.bytes, file.mime);
+  } catch (err) {
+    // The user only sees "please type it", so the real cause (key, limit, file type) must be in the log.
+    logger.error({ err, messageId, mime: file.mime, bytes: file.bytes.byteLength }, "voice note could not be transcribed");
+    throw err;
+  }
   logger.info({ messageId, groqSeconds: result.seconds }, "voice note transcribed");
   const minChars = await getSetting<number>("min_transcript_chars");
   const usable = result.text.trim().length >= minChars;
@@ -378,8 +396,8 @@ const hasManyDigits = (text: string) => (toAsciiDigits(text).match(/\d/g) ?? [])
 
 /**
  * The last onboarding steps, after every profile question: the contact number, whether it has WhatsApp, then
- * photos and whether a proposal may see them without being asked each time. A number shared through the channel's own control is taken as verified; a typed one could be anyone's, so it
- * waits for an admin check before the person can be matched or released. Returns false when the message is
+ * photos and whether a proposal may see them without being asked each time. A number shared through the channel's own control is taken as verified; a typed one is too
+ * while auto_approve_numbers is on, and otherwise waits for an admin check before the person can be matched. Returns false when the message is
  * something else (a question, say): the agent answers it and reminds them.
  */
 async function contactStepReply(
@@ -399,10 +417,11 @@ async function contactStepReply(
       return true;
     }
     const contactPhone = (shared ?? typed)!;
+    const approved = !!shared || (await getSetting<boolean>("auto_approve_numbers"));
     await d.update(users).set({
-      contactPhone, contactPhoneVerified: !!shared, contactPhoneSource: shared ? "messenger_profile" : "typed", contactHasWhatsapp: null, updatedAt: new Date(),
+      contactPhone, contactPhoneVerified: approved, contactPhoneSource: shared ? "messenger_profile" : "typed", contactHasWhatsapp: null, updatedAt: new Date(),
     }).where(eq(users.phone, phone));
-    if (!shared) {
+    if (!approved) {
       await d.insert(schema.escalations).values({ phone, kind: "verify_phone", reason: `যোগাযোগ নম্বর যাচাই করুন (ফোন করে নিশ্চিত হন): ${contactPhone}` });
     }
     await sendToUser(phone, await contactQuestion("whatsapp", { phone, contactPhone }), { dedupeKey: gateKey, deferOnFailure: true });

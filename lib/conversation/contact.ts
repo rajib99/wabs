@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { audit } from "@/lib/audit";
 import { getChannel } from "@/lib/channel";
 import { db, schema } from "@/lib/db";
 import { meetsMinimumAge } from "@/lib/matching/find";
@@ -42,4 +43,22 @@ export async function completionNotes(phone: string): Promise<string[]> {
   const answers = answersToValues(await loadAnswers(phone));
   if (!meetsMinimumAge(user?.gender ?? null, answers, await getSetting("min_match_age"))) notes.push(await msg("below_legal_age"));
   return notes;
+}
+
+/**
+ * With auto_approve_numbers on, approves the typed numbers still waiting in the admin inbox and returns whose they
+ * are, so matching can start. Only open inbox items count: a number an admin un-verified by hand stays that way.
+ */
+export async function approveWaitingNumbers(): Promise<string[]> {
+  if (!(await getSetting<boolean>("auto_approve_numbers"))) return [];
+  const { escalations, users } = schema;
+  const phones = await db().transaction(async (tx) => {
+    const closed = await tx.update(escalations).set({ status: "resolved", resolvedBy: "system", resolvedAt: new Date() })
+      .where(and(eq(escalations.kind, "verify_phone"), eq(escalations.status, "open"))).returning({ phone: escalations.phone });
+    const unique = [...new Set(closed.map((e) => e.phone))];
+    for (const phone of unique) await tx.update(users).set({ contactPhoneVerified: true, updatedAt: new Date() }).where(eq(users.phone, phone));
+    return unique;
+  });
+  for (const phone of phones) await audit("system", "contact_phone.auto_approved", "user", phone);
+  return phones;
 }
