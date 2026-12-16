@@ -129,7 +129,9 @@ export async function releaseContact(match: Match, to: string) {
   // Matching only pairs people with checked numbers, so this is a data problem for a human, not a retry.
   if (!other?.contactPhone || !other.verified) throw new Error(`match ${match.id}: counterparty has no verified contact number`);
   const number = other.contactPhone;
-  await sendToUser(to, await msg("contact_release", { phone: number }), {
+  // One message, so the number never arrives without the warning.
+  const text = `${await msg("contact_release", { phone: number })}\n\n${await msg("contact_release_disclaimer")}`;
+  await sendToUser(to, text, {
     dedupeKey: `release-${match.id}-${to}`, template: "contact_release", templateParams: [number], deferOnFailure: true,
   });
   await audit("system", "contact.released", "match", match.id, { direction: match.userA === to ? "b_to_a" : "a_to_b" });

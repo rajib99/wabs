@@ -9,7 +9,7 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
-import { getNextQuestion, refreshCompletion } from "@/lib/profile";
+import { getNextQuestion, refreshCompletion, reopenForMaritalWish } from "@/lib/profile";
 import { getSetting, msg } from "@/lib/settings";
 import {
   approvedPhoto, declinePhoto, deliverWaitingPhotos, hasAnyPhoto, isExplicitYes, isPhotoAsk, isPhotoRefusal, photoReminder, photoReminderDue, photoRequestText, requestPhoto,
@@ -150,7 +150,11 @@ export async function preflight(messageId: string): Promise<NextAction> {
       user.profileComplete = true; // every answer was in, but the profile had never been marked complete
       await inngest.send({ id: `complete-${messageId}`, name: "profile/completed", data: { phone } });
     }
-    const resume = await resumePrompt(user);
+    let resume = await resumePrompt(user);
+    if (!resume && user.profileComplete && !(await visibleMatches(phone)).length && (await reopenForMaritalWish(phone))) {
+      user.profileComplete = false;
+      resume = await resumePrompt(user);
+    }
     if (resume) {
       await sendToUser(phone, `${await msg("welcome_back")}\n\n${resume.text}`, { dedupeKey: gateKey, deferOnFailure: true, requestPhone: resume.requestPhone });
       return done();

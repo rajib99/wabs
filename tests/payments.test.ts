@@ -104,6 +104,16 @@ describe("release rules", () => {
     const [payer] = await db().select().from(schema.users).where(eq(schema.users.phone, A));
     expect(payer!.matchingPaused).toBe(true);
   });
+  it("the number always comes with the warning that nothing was verified, also under an edited text", async () => {
+    const m = await setup();
+    await setSetting("messages", { contact_release: "নম্বর: {phone}" });
+    await verifyPayment(await pay(m.id, A, "ABCD123456"), "admin@x");
+    await settleVerifiedPayment(m.id, A);
+    const sent = (await outbound(A)).filter((t) => t.includes(B));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^নম্বর: \+\d+\n\n.*যাচাই করিনি.*দায়ী থাকব না/);
+    expect(await allOut(B)).not.toContain("যাচাই করিনি");
+  });
   it("after one side got the number, the other side can still pay for theirs", async () => {
     const m = await setup();
     await verifyPayment(await pay(m.id, A, "ABCD123456"), "admin@x");

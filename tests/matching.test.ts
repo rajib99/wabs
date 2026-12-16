@@ -51,6 +51,34 @@ describe("findMatches", () => {
     expect(await findMatches(F)).toHaveLength(0);
   });
 
+  it.each([
+    ["never_married", "never_married", 1], ["never_married", "divorced", 0], ["never_married", "widowed", 0],
+    ["previously_married", "never_married", 0], ["previously_married", "divorced", 1], ["previously_married", "widowed", 1],
+    ["both", "never_married", 1], ["both", "divorced", 1],
+  ])("considers only %s: a %s person gives %i match, whoever is searched for", async (wish, status, n) => {
+    await makeUser(M, "male", { preferred_marital_status: wish, marital_status: "divorced" }); await makeUser(F, "female", { marital_status: status });
+    expect(await hardFilteredCandidates(M, "male")).toHaveLength(n);
+    expect(await hardFilteredCandidates(F, "female")).toHaveLength(n);
+    expect(await findMatches(F)).toHaveLength(n);
+  });
+
+  it("marital wish: an unknown own status never passes a specific wish, and no wish yet excludes nobody", async () => {
+    const drop = (phone: string, key: string) => db().delete(schema.profileAnswers).where(and(eq(schema.profileAnswers.phone, phone), eq(schema.profileAnswers.questionKey, key)));
+    await makeUser(M, "male", { preferred_marital_status: "previously_married" }); await makeUser(F, "female", { marital_status: "divorced" });
+    await drop(F, "marital_status");
+    expect(await hardFilteredCandidates(M, "male")).toHaveLength(0);
+    await drop(M, "preferred_marital_status");
+    expect(await hardFilteredCandidates(M, "male")).toHaveLength(1);
+  });
+
+  it("changing the marital wish clears an older marital dealbreaker", async () => {
+    const { saveAnswer } = await import("@/lib/profile");
+    await makeUser(M, "male", { preferred_marital_status: "never_married" }); await makeUser(F, "female", { marital_status: "divorced" });
+    await dealbreaker(M, "marital_status", "eq", "never_married");
+    await saveAnswer({ phone: M, questionKey: "preferred_marital_status", value: "both", source: "volunteered", confidence: 0.95 });
+    expect(await hardFilteredCandidates(M, "male")).toHaveLength(1);
+  });
+
   it("threshold binds: exactly at threshold passes, just above threshold fails", async () => {
     await makeUser(M, "male"); await makeUser(F, "female", { marital_status: "divorced" }); // loses marital weight 5 → 95
     await setSetting("match_threshold", 95.1);

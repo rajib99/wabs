@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { OPEN_FOR_A, OPEN_FOR_B } from "@/lib/matches";
 import { db, schema } from "@/lib/db";
-import { answersToValues, loadAnswers } from "@/lib/profile";
+import { answersToValues, loadAnswers, MARITAL_WISH_KEY } from "@/lib/profile";
 import { getSetting } from "@/lib/settings";
 import { type Answers, type FieldRule, meetsThreshold, scorePair } from "./score";
 
@@ -17,7 +17,22 @@ export function meetsMinimumAge(gender: string | null, answers: Answers, min: Mi
   return Number.isFinite(age) && age >= required;
 }
 
-/** Step 1: every hard filter, evaluated in SQL: opposite gender, same religion, and dealbreakers of BOTH users. */
+/**
+ * SQL: does `subject`'s marital status go against what `seeker` said they would consider? No answer yet means no
+ * objection; once someone asked for one kind only, a person whose own status is unknown does not pass.
+ */
+const maritalMismatch = (seeker: SQL, subject: SQL) => sql`EXISTS (
+        SELECT 1 FROM profile_answers wish
+        LEFT JOIN profile_answers own ON own.phone = ${subject} AND own.question_key = 'marital_status'
+        WHERE wish.phone = ${seeker} AND wish.question_key = ${MARITAL_WISH_KEY}
+          AND CASE wish.value #>> '{}'
+            WHEN 'never_married' THEN COALESCE(own.value #>> '{}', '') <> 'never_married'
+            WHEN 'previously_married' THEN COALESCE(own.value #>> '{}', 'never_married') = 'never_married'
+            ELSE false
+          END
+      )`;
+
+/** Step 1: every hard filter, evaluated in SQL: opposite gender, same religion, marital status wishes and dealbreakers of BOTH users. */
 export async function hardFilteredCandidates(phone: string, gender: string, limit = 500): Promise<{ phone: string; gender: string }[]> {
   const opposite = gender === "male" ? "female" : "male";
   const res = await db().execute(sql`
@@ -33,6 +48,8 @@ export async function hardFilteredCandidates(phone: string, gender: string, limi
         JOIN profile_answers theirs ON theirs.phone = c.phone AND theirs.question_key = 'religion'
         WHERE mine.phone = ${phone} AND mine.question_key = 'religion' AND mine.value = theirs.value
       )
+      AND NOT ${maritalMismatch(sql`${phone}`, sql`c.phone`)}
+      AND NOT ${maritalMismatch(sql`c.phone`, sql`${phone}`)}
       AND NOT EXISTS (
         SELECT 1 FROM matches m
         WHERE (m.user_a = ${phone} AND m.user_b = c.phone) OR (m.user_a = c.phone AND m.user_b = ${phone})
