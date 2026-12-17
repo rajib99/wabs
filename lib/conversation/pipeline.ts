@@ -10,7 +10,8 @@ import { logger } from "@/lib/logger";
 import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
 import { getNextQuestion, refreshCompletion, reopenForMaritalWish, skipExhausted } from "@/lib/profile";
-import { loadAnswerWords, markSkipped, PHOTO_KEY, recordAsk, recordUnclearReply, WHATSAPP_KEY, wordValue } from "@/lib/unclear";
+import { markSkipped, PHOTO_CONSENT_KEY, PHOTO_SEND_KEY, recordAsk, recordUnclearReply, WHATSAPP_KEY } from "@/lib/unclear";
+import { meantText } from "@/lib/chat-questions";
 import { getSetting, msg } from "@/lib/settings";
 import {
   approvedPhoto, declinePhoto, deliverWaitingPhotos, hasAnyPhoto, isExplicitYes, isPhotoAsk, isPhotoRefusal, photoReminder, photoReminderDue, photoRequestText, requestPhoto,
@@ -38,12 +39,13 @@ export const messageText = (m: { rawText: string | null; transcript: string | nu
 /** Deterministic gate before any AI work: STOP, blocks, rate limits, 18+ check and consent. */
 export async function preflight(messageId: string): Promise<NextAction> {
   const d = db();
-  const [m] = await d.select().from(messages).where(eq(messages.id, messageId));
-  if (!m || m.processedAt) return "done";
+  const [row] = await d.select().from(messages).where(eq(messages.id, messageId));
+  if (!row || row.processedAt) return "done";
+  let m = row;
   const [user] = await d.select().from(users).where(eq(users.phone, m.phone));
   if (!user) return "done";
   const phone = m.phone;
-  const text = m.type === "text" ? (m.rawText ?? "") : "";
+  let text = m.type === "text" ? (m.rawText ?? "") : "";
   const gateKey = `gate-${messageId}`;
   const done = async (): Promise<NextAction> => { await markProcessed(messageId); return "done"; };
 
@@ -81,6 +83,12 @@ export async function preflight(messageId: string): Promise<NextAction> {
     const bucket = Math.floor(Date.now() / 60_000);
     await sendToUser(phone, await msg("rate_limited"), { dedupeKey: `ratelimit-${phone}-${bucket}` });
     return done();
+  }
+
+  // The admin's similar words: from here on the message reads as the plain reply it stands for. The stored one is unchanged.
+  if (text) {
+    text = await meantText(user, text, m.createdAt);
+    m = { ...m, rawText: text };
   }
 
   if (user.status !== "active") {
@@ -397,7 +405,7 @@ export async function contactVoiceReply(messageId: string): Promise<boolean> {
   const [user] = await d.select().from(users).where(eq(users.phone, m.phone));
   const step = pendingContactStep(user);
   if (!user || !step || step === "number") return false; // a spoken number is too easily misheard
-  const handled = await contactStepReply({ ...m, type: "text", rawText: m.transcript }, user, step, `gate-${messageId}`);
+  const handled = await contactStepReply({ ...m, type: "text", rawText: await meantText(user, m.transcript, m.createdAt) }, user, step, `gate-${messageId}`);
   if (handled) await markProcessed(messageId);
   return handled;
 }
@@ -410,13 +418,13 @@ export async function contactVoiceReply(messageId: string): Promise<boolean> {
  */
 async function giveUpContactStep(user: typeof users.$inferSelect, step: "whatsapp" | "photo", messageId: string, text: string | null): Promise<boolean> {
   const phone = user.phone;
-  const key = step === "whatsapp" ? WHATSAPP_KEY : PHOTO_KEY;
+  const hasPhoto = step === "photo" && (await hasAnyPhoto(phone));
+  const key = step === "whatsapp" ? WHATSAPP_KEY : hasPhoto ? PHOTO_CONSENT_KEY : PHOTO_SEND_KEY;
   // The first ask went out with the step before it, so this many unclear replies means this many asks.
   const failed = await recordAsk(phone, key, await contactQuestion(step, user), messageId);
   if (text) await recordUnclearReply(phone, key, messageId, text);
   if (failed < (await getSetting<number>("max_question_asks"))) return false;
   await markSkipped(phone, key);
-  const hasPhoto = step === "photo" && (await hasAnyPhoto(phone));
   const fields = step === "whatsapp" ? { contactHasWhatsapp: false } : { photoStepDone: true, ...(hasPhoto ? { photoShareConsent: false } : {}) };
   await db().update(users).set({ ...fields, updatedAt: new Date() }).where(eq(users.phone, phone));
   Object.assign(user, fields);
@@ -463,8 +471,7 @@ async function contactStepReply(
 
   if (step === "photo") return photoStepReply(m, user, gateKey);
 
-  const word = wordValue(await loadAnswerWords(), WHATSAPP_KEY, text);
-  let answer = word === "yes" || word === "no" ? word : parseYesNo(text);
+  let answer = parseYesNo(text);
   if (answer === "unclear" && !text.includes("?")) {
     answer = await interpretGateReply("whatsapp", await contactQuestion("whatsapp", user), text);
   }

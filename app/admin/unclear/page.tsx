@@ -5,7 +5,7 @@ import { ActionForm } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, PageTitle } from "@/components/ui/card";
 import { requireRole } from "@/lib/admin-auth";
-import { WHATSAPP_QUESTION } from "@/lib/answer-review";
+import { CHAT_QUESTIONS } from "@/lib/chat-questions";
 import { db, schema } from "@/lib/db";
 import { dismissUnclearAction } from "../actions";
 
@@ -22,7 +22,7 @@ export default async function UnclearPage() {
       .where(eq(attempts.status, "skipped")).orderBy(desc(attempts.skippedAt)).limit(300),
     db().select().from(questions).orderBy(asc(questions.order)),
   ]);
-  const byKey = new Map([...bank, WHATSAPP_QUESTION].map((q) => [q.key, q]));
+  const byKey = new Map([...bank, ...CHAT_QUESTIONS].map((q) => [q.key, q]));
   const groups = [...new Set([...byKey.keys(), ...rows.map((r) => r.attempt.questionKey)])]
     .map((key) => ({ key, question: byKey.get(key), rows: rows.filter((r) => r.attempt.questionKey === key) })).filter((g) => g.rows.length);
   return (
@@ -46,6 +46,7 @@ export default async function UnclearPage() {
               {a.replies.length
                 ? <ol className="list-decimal pl-5 text-sm">{a.replies.map((r) => <li key={r.messageId} className="break-words">{r.text}</li>)}</ol>
                 : <p className="text-sm text-muted-foreground">প্রশ্নটির কোনো উত্তর দেননি।</p>}
+              {key.startsWith("photo_") && <p className="text-sm text-muted-foreground">ছবির অনুমতি গ্রাহক নিজে ছাড়া কেউ দিতে পারেন না। শব্দ যোগ করলে তা পরের উত্তর থেকে কাজ করবে।</p>}
               {question && <AnswerWordForm question={question} word={a.replies.at(-1)?.text.slice(0, 200)} attemptId={a.id} />}
               <ActionForm action={dismissUnclearAction}>
                 <input type="hidden" name="id" value={a.id} />

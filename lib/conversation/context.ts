@@ -7,6 +7,7 @@ import { PAYABLE_STATES, paymentInfo, pendingPaymentsForUser } from "@/lib/payme
 import { approvedPhoto, hasAnyPhoto } from "@/lib/photos";
 import { toBengaliDigits } from "@/lib/text";
 import { answersToValues, conditionMet, CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
+import { wordingsNow } from "@/lib/chat-questions";
 import { loadAnswerWords, loadAttempts } from "@/lib/unclear";
 import { type ContactStep, pendingContactStep } from "./contact";
 import { matchStatus } from "./status";
@@ -41,6 +42,8 @@ export type AgentContext = {
   photo_consent_needed: boolean;
   payments: { match_id: string; status: string; amount: number; note: string | null }[];
   payment_info: { amount: number; bkash_number: string } | null;
+  /** Wordings customers use for the question open now, and the plain reply each one means. */
+  similar_words: Record<string, string>;
   similar_past_messages: string[];
 };
 
@@ -148,6 +151,7 @@ export async function buildContext(phone: string, messageId: string, text: strin
     photo_consent_needed: !!user?.photoStepDone && user.photoShareConsent == null && !!(await approvedPhoto(phone)),
     payments: payments.map((p) => ({ match_id: p.matchId, status: p.status, amount: p.amount, note: p.note })),
     payment_info: activeMatches.some((m) => m.payment_open) ? await paymentInfo() : null,
+    similar_words: user ? await wordingsNow(user, new Date()) : {},
     similar_past_messages: await similarMessages(phone, text, ids),
   };
   return { context, history: items };
