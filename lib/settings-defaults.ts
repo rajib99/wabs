@@ -126,6 +126,8 @@ export const DEFAULT_MATCH_WEIGHTS = [
   { field: "district", preference: "preferred_location", rule: "district_distance", weight: 15 },
   { field: "religion", rule: "exact", weight: 20 },
   { field: "marital_status", rule: "exact", weight: 5 },
+  // The groom is older than the bride, unless they said themselves that it need not be so.
+  { field: "age", rule: "gap", weight: 0, must: true, min: 1, max: null, unlessAgreed: true },
 ];
 
 export const DEFAULT_SETTINGS: Record<string, unknown> = {

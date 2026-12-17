@@ -35,4 +35,6 @@ export const QUESTION_SEED = [
   { key: "preferred_looks", bengaliText: "পাত্র/পাত্রী দেখতে কেমন হলে বিবেচনা করবেন: খুব সুন্দর, সুন্দর, মোটামুটি, নাকি এটা ব্যাপার না?", fieldType: "select", options: [opt("very_beautiful", "খুব সুন্দর"), opt("beautiful", "সুন্দর"), opt("average", "মোটামুটি"), opt("any", "ব্যাপার না")] },
   // The last question: their own words, for the agent and admins.
   { key: "partner_expectation", bengaliText: "শেষ প্রশ্ন: আসলে কেমন জীবনসঙ্গী হলে আপনি বিবেচনা করবেন? নিজের ভাষায় একটু বলুন।", fieldType: "text" },
+  // Never asked: the condition only holds once it has an answer. Saved when someone says it clearly themselves.
+  { key: "younger_groom_ok", bengaliText: "পাত্রের বয়স পাত্রীর সমান বা কম হলেও কি চলবে?", fieldType: "select", required: false, options: [opt("yes", "হ্যাঁ, চলবে"), opt("no", "না, পাত্রের বয়স বেশি হতে হবে")], askCondition: { field: "younger_groom_ok", op: "exists" } },
 ].map((q, i) => ({ required: true, options: null as unknown, askCondition: null as unknown, ...q, order: (i + 1) * 10, active: true }));

@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { getSetting, setSetting } from "@/lib/settings";
-import { type Answers, type FieldRule, meetsThreshold, passesMustRules, scorePair } from "./score";
+import { type Answers, type FieldRule, meetsThreshold, passesMustRules, scorePair, YOUNGER_GROOM_KEY } from "./score";
 
 type Question = typeof schema.questions.$inferSelect;
 export type StoredRule = FieldRule & { id: string };
 export type RuleEdit = {
-  must: boolean; weight: number; missingOk: boolean; off?: boolean;
+  must: boolean; weight: number; missingOk: boolean; off?: boolean; unlessAgreed?: boolean;
   tolerance?: number | null; min?: number | null; max?: number | null; side?: "any" | "male" | "female";
 };
 
@@ -46,7 +46,7 @@ export function ruleChoices(bank: Question[]): RuleChoice[] {
   const choice = (kind: RuleKind, label: string, make: RuleChoice["make"]): RuleChoice => ({ id: [make.rule, make.field, make.preference ?? make.value ?? ""].join("|"), kind, label, make });
   const out: RuleChoice[] = [];
   // A wish question asks about the partner: it is compared with an answer, never treated as one.
-  const own = active.filter((q) => !q.key.startsWith("preferred_") && q.key !== "gender");
+  const own = active.filter((q) => !q.key.startsWith("preferred_") && q.key !== "gender" && q.key !== YOUNGER_GROOM_KEY);
   for (const q of own) {
     if (["select", "number", "district"].includes(q.fieldType)) out.push(choice("exact", name(q.key), { rule: "exact", field: q.key }));
     if (["select", "number"].includes(q.fieldType)) out.push(choice("gap", name(q.key), { rule: "gap", field: q.key }));
@@ -72,7 +72,7 @@ export function describeRule(r: FieldRule, bank: Question[]): string {
   const limits = [r.min != null ? `কমপক্ষে ${r.min}` : "", r.max != null ? `সর্বোচ্চ ${r.max}` : ""].filter(Boolean).join(", ");
   switch (r.rule) {
     case "exact": return `${field}: দুজনের একই`;
-    case "gap": return `${field}: পাত্রেরটি পাত্রীর চেয়ে বেশি (${limits})`;
+    case "gap": return `${field}: পাত্রেরটি পাত্রীর চেয়ে বেশি (${limits})${r.unlessAgreed ? ", গ্রাহক নিজে অন্যরকম বললে ছাড়" : ""}`;
     case "exclude": return `${SIDE[r.side ?? "any"]} বাদ: ${field} = ${optionsOf(bank.find((q) => q.key === r.field)).find((o) => o.value === r.value)?.label ?? r.value}`;
     default: return `${field}: অন্যজনের পছন্দের সঙ্গে মেলে`;
   }
@@ -91,6 +91,7 @@ function withEdit(r: StoredRule, e: RuleEdit): StoredRule {
     if (e.min == null && e.max == null) throw new Error("পার্থক্যের কমপক্ষে বা সর্বোচ্চ, অন্তত একটি দিন");
     if (e.min != null && e.max != null && e.min > e.max) throw new Error("কমপক্ষে সংখ্যাটি সর্বোচ্চের চেয়ে বড় হতে পারে না");
     Object.assign(next, { min: e.min ?? null, max: e.max ?? null });
+    if (r.field === "age") next.unlessAgreed = e.unlessAgreed ?? true;
   }
   return next;
 }
