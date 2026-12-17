@@ -135,6 +135,9 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   messages: DEFAULT_MESSAGES,
   match_threshold: 70,
   match_weights: DEFAULT_MATCH_WEIGHTS,
+  // Built-in must-rules the admin can turn off on /admin/rules.
+  match_same_religion: true,
+  match_marital_wish: true,
   daily_intro_limit: 3,
   // A question is put to someone at most this many times; then it is skipped and listed for the admin.
   max_question_asks: 3,

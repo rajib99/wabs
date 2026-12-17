@@ -3,9 +3,25 @@ import { districtDivision } from "./districts";
 export type FieldRule = {
   field: string;
   preference?: string;
-  rule: "exact" | "range" | "list_overlap" | "district_distance";
+  /**
+   * exact: same answer. range / list_overlap / district_distance: the candidate's answer fits the seeker's preference.
+   * gap: the man's answer minus the woman's lies between min and max. exclude: nobody (of `side`) with this answer.
+   */
+  rule: "exact" | "range" | "list_overlap" | "district_distance" | "gap" | "exclude";
   weight: number;
   tolerance?: number;
+  id?: string;
+  /** A pair that breaks it is never proposed. It then gives no points. */
+  must?: boolean;
+  off?: boolean;
+  /** Someone who has not answered counts as a fit. Without it, as no fit. */
+  missingOk?: boolean;
+  min?: number | null;
+  max?: number | null;
+  side?: "male" | "female" | "any";
+  value?: string;
+  /** gap on a choice question: its options from lowest to highest. Filled in from the question bank when rules are loaded. */
+  order?: string[];
 };
 
 export type Answers = Record<string, unknown>;
@@ -17,8 +33,19 @@ const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v =
 export function fieldFit(rule: FieldRule, seeker: Answers, candidate: Answers): number {
   const have = candidate[rule.field];
   const want = rule.preference ? seeker[rule.preference] : seeker[rule.field];
+  if (rule.rule === "exclude") {
+    const concerned = !rule.side || rule.side === "any" || candidate.gender === rule.side;
+    return concerned && asList(have).includes(String(rule.value)) ? 0 : 1;
+  }
+  if (rule.missingOk && (have == null || want == null)) return 1;
   if (rule.rule === "exact") {
     return want != null && have != null && String(want) === String(have) ? 1 : 0;
+  }
+  if (rule.rule === "gap") {
+    const rank = (v: unknown) => (v == null ? NaN : rule.order ? (rule.order.includes(String(v)) ? rule.order.indexOf(String(v)) : NaN) : Number(v));
+    const diff = seeker.gender === "male" ? rank(want) - rank(have) : rank(have) - rank(want);
+    if (!Number.isFinite(diff)) return rule.missingOk ? 1 : 0; // e.g. "other", which has no place in the order
+    return diff >= (rule.min ?? -Infinity) && diff <= (rule.max ?? Infinity) ? 1 : 0;
   }
   if (want == null) return rule.rule === "district_distance" ? districtFit([String(seeker[rule.field] ?? "")], have) : 1;
   if (have == null) return 0;
@@ -49,8 +76,19 @@ function districtFit(wanted: string[], have: unknown): number {
   return division && wanted.some((w) => districtDivision(w) === division) ? 0.6 : 0;
 }
 
+/** Every must-rule holds in both directions. For a range, the tolerance widens what is allowed. */
+export function passesMustRules(rules: FieldRule[], a: Answers, b: Answers): boolean {
+  return rules.filter((r) => r.must && !r.off).every((r) => [[a, b], [b, a]].every(([seeker, candidate]) => {
+    const want = r.preference ? (seeker![r.preference] as { min: number; max: number } | undefined) : undefined;
+    if (r.rule !== "range" || !want || !r.preference) return fieldFit(r, seeker!, candidate!) === 1;
+    const t = r.tolerance ?? 0;
+    return fieldFit(r, { ...seeker, [r.preference]: { min: want.min - t, max: want.max + t } }, candidate!) === 1;
+  }));
+}
+
 /** Weighted two-way score from 0 to 100, with the per-field breakdown stored on the match. */
-export function scorePair(rules: FieldRule[], a: Answers, b: Answers): { score: number; breakdown: BreakdownEntry[] } {
+export function scorePair(all: FieldRule[], a: Answers, b: Answers): { score: number; breakdown: BreakdownEntry[] } {
+  const rules = all.filter((r) => !r.must && !r.off);
   const totalWeight = rules.reduce((sum, r) => sum + r.weight, 0);
   if (totalWeight <= 0) return { score: 0, breakdown: [] };
   let earned = 0;

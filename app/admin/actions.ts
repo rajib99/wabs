@@ -16,6 +16,7 @@ import { connectSession, disconnectSession } from "@/lib/channel/openwa-session"
 import { resumeHeldMessages } from "@/lib/conversation/ingest";
 import { notificationTopics } from "@/lib/conversation/notification-tokens";
 import { db, schema } from "@/lib/db";
+import { addRule, deleteRule, type RuleEdit, updateRule } from "@/lib/matching/rules";
 import { rejectPayment, verifyPayment } from "@/lib/payments";
 import { eraseUser } from "@/lib/safety";
 import { getSetting, setSetting } from "@/lib/settings";
@@ -340,28 +341,75 @@ export async function saveMaxAsksAction(form: FormData): Promise<ActionResult> {
   });
 }
 
-// ---- Matching settings (owner) ----
-export async function saveMatchingSettingsAction(form: FormData): Promise<ActionResult> {
-  return attempt("ম্যাচিং সেটিংস সংরক্ষিত হয়েছে", async () => {
+// ---- Matching rules (owner) ----
+const optional = (f: FormData, k: string) => (str(f, k) === "" ? null : num(f, k));
+const ruleFields = (form: FormData): RuleEdit => ({
+  must: z.enum(["must", "points"]).parse(str(form, "mode")) === "must",
+  weight: optional(form, "weight") ?? 0,
+  missingOk: form.get("missing_ok") === "on",
+  tolerance: optional(form, "tolerance"), min: optional(form, "min"), max: optional(form, "max"),
+});
+
+export async function saveRuleBasicsAction(form: FormData): Promise<ActionResult> {
+  return attempt("নিয়ম সংরক্ষিত হয়েছে", async () => {
     const { email } = await requireRole("owner");
-    const weights = await getSetting<{ field: string; weight: number }[]>("match_weights");
     const next = {
       match_threshold: z.number().min(0).max(100).parse(num(form, "match_threshold")),
       daily_intro_limit: z.number().int().min(0).max(100).parse(num(form, "daily_intro_limit")),
-      match_response_timeout_seconds: Math.round(z.number().positive().parse(num(form, "match_response_hours")) * 3600),
       max_open_matches: z.number().int().min(1).max(20).parse(num(form, "max_open_matches")),
-      payment_timeout_seconds: Math.round(z.number().positive().parse(num(form, "payment_hours")) * 3600),
-      call_followup_seconds: Math.round(z.number().positive().parse(num(form, "call_followup_hours")) * 3600),
-      voice_enabled: form.get("voice_enabled") === "on",
-      auto_approve_numbers: form.get("auto_approve_numbers") === "on",
       min_match_age: {
         male: z.number().int().min(18).parse(num(form, "min_age_male")),
         female: z.number().int().min(18).parse(num(form, "min_age_female")),
       },
-      match_weights: weights.map((w) => ({ ...w, weight: z.number().min(0).parse(num(form, `weight_${w.field}`)) })),
+      match_same_religion: form.get("match_same_religion") === "on",
+      match_marital_wish: form.get("match_marital_wish") === "on",
     };
     for (const [key, value] of Object.entries(next)) await setSetting(key, value);
     await audit(email, "settings.matching_updated", "settings", "matching", next);
+    revalidatePath("/admin/rules");
+  });
+}
+
+export async function addRuleAction(form: FormData): Promise<ActionResult> {
+  return attempt("নতুন নিয়ম যোগ হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const rule = await addRule(str(form, "choice"), { ...ruleFields(form), side: z.enum(["any", "male", "female"]).parse(str(form, "side") || "any") });
+    await audit(email, "match_rule.added", "match_rule", rule.id, rule);
+    revalidatePath("/admin/rules");
+  });
+}
+
+export async function updateRuleAction(form: FormData): Promise<ActionResult> {
+  return attempt("নিয়ম সংরক্ষিত হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const rule = await updateRule(str(form, "id"), { ...ruleFields(form), off: form.get("active") !== "on" });
+    await audit(email, "match_rule.updated", "match_rule", rule.id, rule);
+    revalidatePath("/admin/rules");
+  });
+}
+
+export async function deleteRuleAction(form: FormData): Promise<ActionResult> {
+  return attempt("নিয়ম মুছে ফেলা হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const rule = await deleteRule(str(form, "id"));
+    await audit(email, "match_rule.deleted", "match_rule", rule.id, rule);
+    revalidatePath("/admin/rules");
+  });
+}
+
+// ---- Timing, numbers and voice (owner) ----
+export async function saveSettingsAction(form: FormData): Promise<ActionResult> {
+  return attempt("সেটিংস সংরক্ষিত হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const next = {
+      match_response_timeout_seconds: Math.round(z.number().positive().parse(num(form, "match_response_hours")) * 3600),
+      payment_timeout_seconds: Math.round(z.number().positive().parse(num(form, "payment_hours")) * 3600),
+      call_followup_seconds: Math.round(z.number().positive().parse(num(form, "call_followup_hours")) * 3600),
+      voice_enabled: form.get("voice_enabled") === "on",
+      auto_approve_numbers: form.get("auto_approve_numbers") === "on",
+    };
+    for (const [key, value] of Object.entries(next)) await setSetting(key, value);
+    await audit(email, "settings.updated", "settings", "general", next);
     revalidatePath("/admin/settings");
   });
 }

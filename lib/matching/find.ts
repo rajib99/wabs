@@ -4,7 +4,8 @@ import { OPEN_FOR_A, OPEN_FOR_B } from "@/lib/matches";
 import { db, schema } from "@/lib/db";
 import { answersToValues, loadAnswers, MARITAL_WISH_KEY } from "@/lib/profile";
 import { getSetting } from "@/lib/settings";
-import { type Answers, type FieldRule, meetsThreshold, scorePair } from "./score";
+import { loadRules } from "./rules";
+import { type Answers, meetsThreshold, passesMustRules, scorePair } from "./score";
 
 const { users, profileAnswers } = schema;
 
@@ -35,6 +36,7 @@ const maritalMismatch = (seeker: SQL, subject: SQL) => sql`EXISTS (
 /** Step 1: every hard filter, evaluated in SQL: opposite gender, same religion, marital status wishes and dealbreakers of BOTH users. */
 export async function hardFilteredCandidates(phone: string, gender: string, limit = 500): Promise<{ phone: string; gender: string }[]> {
   const opposite = gender === "male" ? "female" : "male";
+  const [sameReligion, maritalWish] = await Promise.all([getSetting<boolean>("match_same_religion"), getSetting<boolean>("match_marital_wish")]);
   const res = await db().execute(sql`
     SELECT c.phone, c.gender FROM users c
     WHERE c.phone <> ${phone}
@@ -42,14 +44,14 @@ export async function hardFilteredCandidates(phone: string, gender: string, limi
       AND c.status = 'active' AND c.profile_complete AND NOT c.blocked
       AND c.contact_phone IS NOT NULL AND c.contact_phone_verified
       AND NOT c.matching_paused
-      -- Same religion only, always: nobody is asked for a religion preference. A missing religion never passes.
-      AND EXISTS (
+      -- Same religion: nobody is asked for a religion preference. A missing religion never passes.
+      AND (NOT ${sameReligion} OR EXISTS (
         SELECT 1 FROM profile_answers mine
         JOIN profile_answers theirs ON theirs.phone = c.phone AND theirs.question_key = 'religion'
         WHERE mine.phone = ${phone} AND mine.question_key = 'religion' AND mine.value = theirs.value
-      )
-      AND NOT ${maritalMismatch(sql`${phone}`, sql`c.phone`)}
-      AND NOT ${maritalMismatch(sql`c.phone`, sql`${phone}`)}
+      ))
+      AND (NOT ${maritalWish} OR NOT ${maritalMismatch(sql`${phone}`, sql`c.phone`)})
+      AND (NOT ${maritalWish} OR NOT ${maritalMismatch(sql`c.phone`, sql`${phone}`)})
       AND NOT EXISTS (
         SELECT 1 FROM matches m
         WHERE (m.user_a = ${phone} AND m.user_b = c.phone) OR (m.user_a = c.phone AND m.user_b = ${phone})
@@ -108,7 +110,7 @@ export async function findMatches(phone: string): Promise<NewMatch[]> {
   if (me.matchingPaused) return []; // talking to someone; resumes when they ask for more proposals
 
   const [rules, threshold, dailyLimit, minAges, maxOpen] = await Promise.all([
-    getSetting<FieldRule[]>("match_weights"),
+    loadRules(),
     getSetting<number>("match_threshold"),
     getSetting<number>("daily_intro_limit"),
     getSetting<MinAges>("min_match_age"),
@@ -139,7 +141,7 @@ export async function findMatches(phone: string): Promise<NewMatch[]> {
       const answers = answersByPhone.get(c.phone) ?? {};
       return { ...c, answers, ...scorePair(rules, myAnswers, answers) };
     })
-    .filter((c) => meetsMinimumAge(c.gender, c.answers, minAges) && meetsThreshold(c.score, threshold))
+    .filter((c) => passesMustRules(rules, myAnswers, c.answers) && meetsMinimumAge(c.gender, c.answers, minAges) && meetsThreshold(c.score, threshold))
     .sort((x, y) => y.score - x.score);
 
   const created: NewMatch[] = [];
