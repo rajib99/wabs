@@ -5,7 +5,7 @@ import { logoutAction } from "./actions";
 
 const OWNER_NAV: [string, string][] = [
   ["/admin", "পরিসংখ্যান"], ["/admin/payments", "পেমেন্ট"], ["/admin/inbox", "ইনবক্স"], ["/admin/photos", "ছবি"], ["/admin/users", "ব্যবহারকারী"], ["/admin/matches", "ম্যাচ"],
-  ["/admin/channel", "চ্যানেল"], ["/admin/questions", "প্রশ্ন"], ["/admin/unclear", "না বোঝা উত্তর"], ["/admin/words", "একই অর্থের শব্দ"], ["/admin/settings", "ম্যাচিং সেটিংস"], ["/admin/templates", "বার্তা ও মূল্য"], ["/admin/simulator", "সিমুলেটর"],
+  ["/admin/channel", "চ্যানেল"], ["/admin/questions", "প্রশ্ন"], ["/admin/unclear", "না বোঝা উত্তর"], ["/admin/words", "একই অর্থের শব্দ"], ["/admin/rules", "ম্যাচিং নিয়ম"], ["/admin/settings", "সেটিংস"], ["/admin/templates", "বার্তা ও মূল্য"], ["/admin/simulator", "সিমুলেটর"],
 ];
 const VERIFIER_NAV: [string, string][] = [["/admin/payments", "পেমেন্ট"], ["/admin/inbox", "ইনবক্স"], ["/admin/photos", "ছবি"]];
 

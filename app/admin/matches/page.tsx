@@ -40,8 +40,8 @@ export default async function MatchesPage({ searchParams }: { searchParams: Prom
               <div className="overflow-x-auto">
                 <table className="mt-2 w-full text-sm tabular-nums">
                   <thead className="text-left text-muted-foreground"><tr><th className="p-1">ক্ষেত্র</th><th className="p-1 text-right">ওজন</th><th className="p-1 text-right">A→B</th><th className="p-1 text-right">B→A</th><th className="p-1 text-right">পয়েন্ট</th></tr></thead>
-                  <tbody>{(m.breakdown as BreakdownEntry[]).map((b) => (
-                    <tr key={b.field} className="border-t"><td className="p-1">{b.field}</td><td className="p-1 text-right">{b.weight}</td><td className="p-1 text-right">{b.a_to_b.toFixed(2)}</td><td className="p-1 text-right">{b.b_to_a.toFixed(2)}</td><td className="p-1 text-right">{b.points.toFixed(1)}</td></tr>
+                  <tbody>{(m.breakdown as BreakdownEntry[]).map((b, i) => (
+                    <tr key={i} className="border-t"><td className="p-1">{b.field}</td><td className="p-1 text-right">{b.weight}</td><td className="p-1 text-right">{b.a_to_b.toFixed(2)}</td><td className="p-1 text-right">{b.b_to_a.toFixed(2)}</td><td className="p-1 text-right">{b.points.toFixed(1)}</td></tr>
                   ))}</tbody>
                 </table>
               </div>
