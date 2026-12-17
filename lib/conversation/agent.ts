@@ -4,6 +4,7 @@ import { audit } from "@/lib/audit";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { getNextQuestion, openQuestions, refreshCompletion, skipExhausted } from "@/lib/profile";
+import { meantText } from "@/lib/chat-questions";
 import { loadAnswerWords, loadAttempts, recordAsk, recordUnclearReply, wordValue } from "@/lib/unclear";
 import { guardReply, isGreeting, looksLikeInjection } from "@/lib/safety";
 import { getSetting, msg } from "@/lib/settings";
@@ -87,8 +88,11 @@ async function countAsks(phone: string, reply: string, messageId: string) {
 }
 
 /** Runs the LLM/tool loop. Tools are idempotent, so a retried step converges on the same state. */
-export async function runAgentTurn(phone: string, messageId: string, text: string): Promise<TurnResult> {
+export async function runAgentTurn(phone: string, messageId: string, written: string): Promise<TurnResult> {
   const key = replyKey(messageId);
+  const [from] = await db().select({ user: schema.users, at: schema.messages.createdAt }).from(schema.messages)
+    .innerJoin(schema.users, eq(schema.users.phone, schema.messages.phone)).where(eq(schema.messages.id, messageId));
+  const text = from ? await meantText(from.user, written, from.at) : written;
   if (looksLikeInjection(text)) await audit("user", "safety.injection_suspected", "message", messageId);
 
   const turn: TurnState = { phone, messageId, userText: text, profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };

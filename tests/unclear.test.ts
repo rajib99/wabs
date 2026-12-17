@@ -4,6 +4,7 @@ import { type LLMProvider, setAiForTests } from "@/lib/ai";
 import { MockEmbedder } from "@/lib/ai/embedder";
 import { MockLLMProvider } from "@/lib/ai/mock-llm";
 import { addAnswerWord, dismissUnclear, removeAnswerWord } from "@/lib/answer-review";
+import { CHAT_QUESTIONS, meantText } from "@/lib/chat-questions";
 import { runAgentTurn } from "@/lib/conversation/agent";
 import { buildContext } from "@/lib/conversation/context";
 import { sendQueued } from "@/lib/conversation/outbound";
@@ -12,9 +13,10 @@ import { db, schema } from "@/lib/db";
 import { findMatches } from "@/lib/matching/find";
 import { getNextQuestion, saveAnswer } from "@/lib/profile";
 import { eraseUser } from "@/lib/safety";
-import { setSetting } from "@/lib/settings";
+import { photoRequestText } from "@/lib/photos";
+import { msg, setSetting } from "@/lib/settings";
 import { loadAnswerWords, normalizeWord, wordValue } from "@/lib/unclear";
-import { inbound, makeUser, outbound, sentEvents } from "./helpers";
+import { inbound, makeMatch, makeUser, outbound, sentEvents } from "./helpers";
 
 const P = "fb:8801";
 const Q = "fb:8802";
@@ -234,5 +236,106 @@ describe("similar words", () => {
     expect(await addAnswerWord({ questionKey: "job_type", word: "zz", meaning: "private" })).toBe(1);
     expect((await me()).profileComplete).toBe(true); // job_details is open now, but that does not take them out
     expect(sentEvents()).toEqual([expect.objectContaining({ name: "profile/updated", data: { phone: P } })]);
+  });
+});
+
+describe("similar words for the questions outside the profile", () => {
+  const A = "+8801711000891";
+  const B = "+8801711000892";
+  const sendBot = (t: string, phone = A) => db().insert(schema.messages).values({ phone, direction: "outbound", type: "text", rawText: t, status: "sent" });
+  const meant = async (t: string, phone = A) => meantText(await me(phone), t, (await inbound(phone, t)).createdAt);
+  const couple = async (state: string) => {
+    await makeUser(A, "male", {}, { photoDeclined: true }); await makeUser(B, "female");
+    const match = await makeMatch(A, B, state);
+    if (state === "offered_to_both") await db().update(schema.matches).set({ stateTimestamps: { offered_to_a: "x", offered_to_b: "x" } }).where(eq(schema.matches.id, match.id));
+    return match;
+  };
+  const viaModel = async (t: string) => {
+    let seen = "";
+    setAiForTests({ llm: { chat: async (r) => { seen = r.messages.at(-1)!.content ?? ""; return { content: "ধন্যবাদ।", toolCalls: [], usage }; } }, embedder: new MockEmbedder() });
+    const m = await inbound(A, t);
+    expect(await preflight(m.id)).toBe("agent");
+    await runAgentTurn(A, m.id, t);
+    return seen;
+  };
+
+  it("every yes/no message BS can send belongs to a listed question", async () => {
+    const { DEFAULT_MESSAGES } = await import("@/lib/settings-defaults");
+    const listed = new Set<string>(CHAT_QUESTIONS.flatMap((q) => q.askedBy));
+    const missing = Object.entries(DEFAULT_MESSAGES).filter(([k, t]) => /"হ্যাঁ" বা "না"/.test(t) && !listed.has(k)).map(([k]) => k);
+    expect(missing).toEqual([]);
+  });
+  it("the 18+ and privacy questions", async () => {
+    setAiForTests({ llm: lost("unclear") });
+    await addAnswerWord({ questionKey: "gate_age", word: "boro hoise", meaning: "yes" });
+    await addAnswerWord({ questionKey: "gate_consent", word: "apotti nai", meaning: "yes" });
+    for (const t of ["hi", "apotti nai"]) await preflight((await inbound(P, t)).id);
+    expect((await me()).status).toBe("awaiting_age"); // a word counts only for its own question
+    await preflight((await inbound(P, "Boro hoise!")).id);
+    expect((await me()).status).toBe("awaiting_consent");
+    await preflight((await inbound(P, "apotti nai")).id);
+    expect((await me()).status).toBe("active");
+  });
+  it("a match offer, and how they liked it", async () => {
+    await addAnswerWord({ questionKey: "match_offer", word: "dekhan vai", meaning: "yes" });
+    await addAnswerWord({ questionKey: "match_interest", word: "valo lagse", meaning: "interested" });
+    const match = await couple("offered_to_both");
+    expect(await meant("valo lagse")).toBe("valo lagse"); // not opened yet
+    expect(await viaModel("Dekhan vai")).toBe("হ্যাঁ, বিস্তারিত দেখতে চাই");
+    const [stored] = await db().select().from(schema.messages).where(and(eq(schema.messages.phone, A), eq(schema.messages.rawText, "Dekhan vai")));
+    expect(stored).toBeDefined(); // the admin still sees what was really written
+    await db().update(schema.matches).set({ stateTimestamps: { offered_to_a: "x", offered_to_b: "x", shown_to_a: "x" } }).where(eq(schema.matches.id, match.id));
+    expect(await viaModel("valo lagse")).toBe("আগ্রহী");
+    expect(await meant("dekhan vai")).toBe("dekhan vai");
+  });
+  it("the number once both are interested, and more proposals after the call", async () => {
+    await addAnswerWord({ questionKey: "match_number", word: "lagbe", meaning: "number" });
+    await addAnswerWord({ questionKey: "more_matches", word: "aro den", meaning: "yes" });
+    await couple("both_interested");
+    expect(await meant("lagbe")).toBe("ফোন নম্বর চাই");
+    expect(await meant("aro den")).toBe("aro den");
+    await sendBot(await msg("call_followup"));
+    expect(await meant("aro den")).toBe("হ্যাঁ, আরও প্রস্তাব চাই");
+  });
+  it("a photo permission only as the answer to that very question", async () => {
+    await addAnswerWord({ questionKey: "photo_request", word: "dekhte paren", meaning: "yes" });
+    const match = await couple("both_interested");
+    await db().insert(schema.photos).values({ phone: A, r2Key: "t/a.jpg", ownerConfirmedAt: new Date() });
+    await db().update(schema.users).set({ photoShareConsent: false }).where(eq(schema.users.phone, A));
+    const [req] = await db().insert(schema.photoRequests).values({ matchId: match.id, requester: B, owner: A, status: "pending" }).returning();
+    const status = async () => (await db().select().from(schema.photoRequests))[0]!.status;
+    await sendBot("আজ আবহাওয়া ভালো।");
+    expect(await meant("dekhte paren")).toBe("dekhte paren");
+    await sendBot(await photoRequestText(req!));
+    await preflight((await inbound(A, "dekhte paren")).id);
+    expect(await status()).toBe("approved");
+  });
+  it("photo words never change a permission from the admin page", async () => {
+    await makeUser(A, "male", {}, { photoStepDone: false });
+    await db().insert(schema.photos).values({ phone: A, r2Key: "t/a.jpg", ownerConfirmedAt: new Date() });
+    for (const t of ["xx", "yy", "zz"]) await preflight((await inbound(A, t)).id);
+    const row = (await attempt("photo_consent", A))!;
+    expect(row.status).toBe("skipped");
+    expect(await addAnswerWord({ questionKey: "photo_consent", word: "zz", meaning: "yes", attemptId: row.id })).toBe(0);
+    expect((await me(A)).photoShareConsent).toBe(false);
+    expect((await attempt("photo_consent", A))!.status).toBe("dismissed");
+  });
+  it("'later' at the photo step", async () => {
+    await addAnswerWord({ questionKey: "photo_send", word: "kalke dei", meaning: "later" });
+    await makeUser(A, "male", {}, { photoStepDone: false });
+    await preflight((await inbound(A, "kalke dei")).id);
+    expect((await me(A)).photoStepDone).toBe(true);
+  });
+  it("a plain no, a greeting or STOP cannot be given another meaning", async () => {
+    for (const [word, meaning] of [["na", "yes"], ["hi", "yes"], ["stop", "no"]] as const) {
+      await expect(addAnswerWord({ questionKey: "photo_request", word, meaning })).rejects.toThrow();
+    }
+    await expect(addAnswerWord({ questionKey: "payment", word: "x", meaning: "y" })).rejects.toThrow();
+  });
+  it("the model sees the words of the open question, for longer sentences", async () => {
+    await addAnswerWord({ questionKey: "match_interest", word: "valo lagse", meaning: "interested" });
+    await couple("shown_to_a");
+    const { context } = await buildContext(A, crypto.randomUUID(), "x");
+    expect(context.similar_words).toEqual({ "valo lagse": "আগ্রহী" });
   });
 });

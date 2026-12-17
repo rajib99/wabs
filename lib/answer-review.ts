@@ -1,19 +1,16 @@
 import { and, eq } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
+import { CHAT_QUESTIONS } from "@/lib/chat-questions";
 import { db, schema } from "@/lib/db";
 import { allLocations, allDistricts } from "@/lib/matching/districts";
 import { type Question, saveAnswer, validateAnswer } from "@/lib/profile";
+import { isGreeting, isStopCommand, parseYesNo } from "@/lib/safety";
 import { setSetting } from "@/lib/settings";
 import { loadAnswerWords, markAnswered, normalizeWord, WHATSAPP_KEY } from "@/lib/unclear";
 
 const { questionAttempts: attempts, users } = schema;
 
 export type ReviewQuestion = Pick<Question, "key" | "bengaliText" | "fieldType" | "options">;
-
-/** Not in the question bank, but asked the same way and answered in as many spellings. */
-export const WHATSAPP_QUESTION: ReviewQuestion = {
-  key: WHATSAPP_KEY, bengaliText: "নম্বরটিতে কি WhatsApp আছে?", fieldType: "select", options: [{ value: "yes", label: "হ্যাঁ" }, { value: "no", label: "না" }],
-};
 
 /** What a word can mean for this question. "free" = typed by the admin (a number or a range); null = any text is already accepted. */
 export function meanings(q: ReviewQuestion): { value: string; label: string }[] | "free" | null {
@@ -33,7 +30,8 @@ export function meaningLabel(q: ReviewQuestion, value: unknown): string {
 }
 
 async function reviewQuestion(key: string): Promise<ReviewQuestion> {
-  if (key === WHATSAPP_KEY) return WHATSAPP_QUESTION;
+  const chat = CHAT_QUESTIONS.find((q) => q.key === key);
+  if (chat) return chat;
   const [q] = await db().select().from(schema.questions).where(eq(schema.questions.key, key));
   if (!q) throw new Error("প্রশ্নটি আর নেই");
   return q;
@@ -45,7 +43,7 @@ async function reviewQuestion(key: string): Promise<ReviewQuestion> {
  */
 export async function addAnswerWord(args: { questionKey: string; word: string; meaning: string; attemptId?: string }): Promise<number> {
   const q = await reviewQuestion(args.questionKey);
-  if (meanings(q) === null) throw new Error("এই প্রশ্নে যেকোনো লেখা উত্তরই নেওয়া হয়, শব্দ লাগবে না");
+  if (meanings(q) === null) throw new Error("এই প্রশ্নে শব্দ যোগ করার দরকার নেই");
   const word = args.word.trim();
   const norm = normalizeWord(word);
   if (!norm || word.length > 200) throw new Error("শব্দটি লিখুন (সর্বোচ্চ ২০০ অক্ষর)");
@@ -57,11 +55,23 @@ export async function addAnswerWord(args: { questionKey: string; word: string; m
     throw new Error(`BS এই লেখাটি আগে থেকেই বোঝে: ${meaningLabel(q, already.value)}`);
   }
 
+  if (isGreeting(word) || isStopCommand(word)) throw new Error("এই শব্দটি BS অন্য কাজে ব্যবহার করে");
+  const isChat = CHAT_QUESTIONS.some((c) => c.key === q.key);
+  const plain = isChat && !norm.includes(" ") ? parseYesNo(word) : "unclear";
+  if ((plain === "yes" && ["no", "decline", "refuse"].includes(String(meaning.value))) || (plain === "no" && ["yes", "interested"].includes(String(meaning.value)))) {
+    throw new Error(`BS এই লেখাটি আগে থেকেই বোঝে: ${plain === "yes" ? "হ্যাঁ" : "না"}`);
+  }
+
   const words = await loadAnswerWords();
   const others = (words[q.key] ?? []).filter((w) => normalizeWord(w.word) !== norm);
   await setSetting("answer_words", { ...words, [q.key]: [...others, { word, value: meaning.value }] });
 
   const rows = await db().select().from(attempts).where(and(eq(attempts.questionKey, q.key), eq(attempts.status, "skipped")));
+  // A permission is only ever given by its owner: the word counts from their next reply, and this item leaves the list.
+  if (isChat && q.key !== WHATSAPP_KEY) {
+    if (args.attemptId) await dismissUnclear(args.attemptId);
+    return 0;
+  }
   let settled = 0;
   for (const row of rows) {
     if (row.id !== args.attemptId && !row.replies.some((r) => normalizeWord(r.text) === norm)) continue;

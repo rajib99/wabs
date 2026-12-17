@@ -9,7 +9,8 @@ const { questionAttempts: attempts } = schema;
 export type AnswerWords = Record<string, { word: string; value: unknown }[]>;
 
 export const WHATSAPP_KEY = "contact_whatsapp";
-export const PHOTO_KEY = "contact_photo";
+export const PHOTO_SEND_KEY = "photo_send";
+export const PHOTO_CONSENT_KEY = "photo_consent";
 
 /** Skipped questions are not asked again; "dismissed" is one the admin took off the list without an answer. */
 const SKIPPED = ["skipped", "dismissed"];
