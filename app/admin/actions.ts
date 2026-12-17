@@ -10,6 +10,7 @@ import { inngest } from "@/inngest/client";
 import { audit } from "@/lib/audit";
 import { attempt, type ActionResult } from "@/lib/action-result";
 import { applyMessengerProfile } from "@/lib/channel/messenger";
+import { addAnswerWord, dismissUnclear, removeAnswerWord } from "@/lib/answer-review";
 import { env } from "@/lib/env";
 import { connectSession, disconnectSession } from "@/lib/channel/openwa-session";
 import { resumeHeldMessages } from "@/lib/conversation/ingest";
@@ -291,6 +292,51 @@ export async function moveQuestionAction(form: FormData): Promise<ActionResult> 
     });
     await audit(email, "question.reordered", "question", key, { direction });
     revalidatePath("/admin/questions");
+  });
+}
+
+// ---- Unclear answers and similar words (owner) ----
+export async function addAnswerWordAction(form: FormData): Promise<ActionResult> {
+  let settled = 0;
+  const result = await attempt("", async () => {
+    const { email } = await requireRole("owner");
+    const questionKey = str(form, "question_key");
+    const attemptId = str(form, "attempt_id");
+    settled = await addAnswerWord({ questionKey, word: str(form, "word"), meaning: str(form, "meaning"), attemptId: attemptId ? z.string().uuid().parse(attemptId) : undefined });
+    await audit(email, "answer_word.added", "question", questionKey, { settled });
+    revalidatePath("/admin/unclear");
+    revalidatePath("/admin/words");
+  });
+  return result.ok ? { ok: true, message: settled ? `শব্দ যোগ হয়েছে, ${settled} জনের উত্তর বসানো হয়েছে` : "শব্দ যোগ হয়েছে" } : result;
+}
+
+export async function removeAnswerWordAction(form: FormData): Promise<ActionResult> {
+  return attempt("শব্দ মুছে ফেলা হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const questionKey = str(form, "question_key");
+    await removeAnswerWord(questionKey, str(form, "word"));
+    await audit(email, "answer_word.removed", "question", questionKey);
+    revalidatePath("/admin/words");
+  });
+}
+
+export async function dismissUnclearAction(form: FormData): Promise<ActionResult> {
+  return attempt("তালিকা থেকে সরানো হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const id = z.string().uuid().parse(str(form, "id"));
+    await dismissUnclear(id);
+    await audit(email, "unclear_answer.dismissed", "question_attempt", id);
+    revalidatePath("/admin/unclear");
+  });
+}
+
+export async function saveMaxAsksAction(form: FormData): Promise<ActionResult> {
+  return attempt("সংরক্ষিত হয়েছে", async () => {
+    const { email } = await requireRole("owner");
+    const max = z.number().int().min(1).max(10).parse(num(form, "max_question_asks"));
+    await setSetting("max_question_asks", max);
+    await audit(email, "settings.max_asks_updated", "settings", "max_question_asks", { max });
+    revalidatePath("/admin/words");
   });
 }
 

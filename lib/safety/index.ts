@@ -194,6 +194,7 @@ export async function eraseUser(phone: string, actor = "user") {
   await d.transaction(async (tx) => {
     await tx.delete(schema.messages).where(eq(messages.phone, phone));
     await tx.delete(schema.profileAnswers).where(eq(schema.profileAnswers.phone, phone));
+    await tx.delete(schema.questionAttempts).where(eq(schema.questionAttempts.phone, phone));
     await tx.delete(schema.preferences).where(eq(schema.preferences.phone, phone));
     await tx.delete(schema.notificationTokens).where(eq(schema.notificationTokens.phone, phone));
     await tx.delete(schema.photos).where(eq(schema.photos.phone, phone));
@@ -222,6 +223,7 @@ export async function endUnderage(phone: string) {
   const open = await d.select().from(schema.matches).where(or(eq(schema.matches.userA, phone), eq(schema.matches.userB, phone)));
   for (const m of open) if (!isClosed(m.state)) await closeMatch(m.id, "declined", "system", "underage", phone);
   await d.delete(schema.profileAnswers).where(eq(schema.profileAnswers.phone, phone));
+  await d.delete(schema.questionAttempts).where(eq(schema.questionAttempts.phone, phone));
   await d.delete(schema.preferences).where(eq(schema.preferences.phone, phone));
   await d.delete(messages).where(eq(messages.phone, phone));
   await eraseFromChannel(phone);

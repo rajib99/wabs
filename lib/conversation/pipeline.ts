@@ -9,7 +9,8 @@ import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { offerText, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
 import { endUnderage, eraseUser, isGreeting, isRateLimited, isStopCommand, parseAgeGate, parseYesNo, scrubMessages, sendStopConfirmation } from "@/lib/safety";
-import { getNextQuestion, refreshCompletion, reopenForMaritalWish } from "@/lib/profile";
+import { getNextQuestion, refreshCompletion, reopenForMaritalWish, skipExhausted } from "@/lib/profile";
+import { loadAnswerWords, markSkipped, PHOTO_KEY, recordAsk, recordUnclearReply, WHATSAPP_KEY, wordValue } from "@/lib/unclear";
 import { getSetting, msg } from "@/lib/settings";
 import {
   approvedPhoto, declinePhoto, deliverWaitingPhotos, hasAnyPhoto, isExplicitYes, isPhotoAsk, isPhotoRefusal, photoReminder, photoReminderDue, photoRequestText, requestPhoto,
@@ -133,6 +134,7 @@ export async function preflight(messageId: string): Promise<NextAction> {
       const first = await getNextQuestion(phone);
       const start = await msg("profile_start");
       await sendToUser(phone, first ? `${start}\n\n${first.bengaliText}` : start, { dedupeKey: gateKey, deferOnFailure: true });
+      if (first) await recordAsk(phone, first.key, first.bengaliText, messageId);
       return done();
     }
     return done();
@@ -146,10 +148,13 @@ export async function preflight(messageId: string): Promise<NextAction> {
   // A greeting after a break: pick up exactly where they left off, without asking whether to continue. With
   // nothing left to ask, it is answered with where their search stands.
   if (m.type === "text" && isGreeting(text)) {
+    if (!user.profileComplete) await skipExhausted(phone); // a greeting does not buy a fourth ask either
     if (!user.profileComplete && (await refreshCompletion(phone)).profileCompleted) {
       user.profileComplete = true; // every answer was in, but the profile had never been marked complete
       await inngest.send({ id: `complete-${messageId}`, name: "profile/completed", data: { phone } });
     }
+    const step = pendingContactStep(user);
+    if (step === "whatsapp" || step === "photo") await giveUpContactStep(user, step, messageId, null);
     let resume = await resumePrompt(user);
     if (!resume && user.profileComplete && !(await visibleMatches(phone)).length && (await reopenForMaritalWish(phone))) {
       user.profileComplete = false;
@@ -157,6 +162,7 @@ export async function preflight(messageId: string): Promise<NextAction> {
     }
     if (resume) {
       await sendToUser(phone, `${await msg("welcome_back")}\n\n${resume.text}`, { dedupeKey: gateKey, deferOnFailure: true, requestPhone: resume.requestPhone });
+      if (resume.question) await recordAsk(phone, resume.question.key, resume.question.bengaliText, messageId);
       return done();
     }
     if (user.profileComplete && !(await photoAnswerPending(user))) {
@@ -186,11 +192,11 @@ export async function preflight(messageId: string): Promise<NextAction> {
  * What this person still owes us, most important first: the contact step, the next profile question, a question
  * the other side of a match asked them, then a proposal they have not opened. Null when nothing is waiting.
  */
-export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ text: string; requestPhone: boolean } | null> {
+export async function resumePrompt(user: typeof users.$inferSelect): Promise<{ text: string; requestPhone: boolean; question?: { key: string; bengaliText: string } } | null> {
   const phone = user.phone;
   if (!user.profileComplete) {
     const next = await getNextQuestion(phone);
-    if (next) return { text: next.bengaliText, requestPhone: false };
+    if (next) return { text: next.bengaliText, requestPhone: false, question: next };
   }
   const step = pendingContactStep(user);
   if (step) return { text: await contactQuestion(step, user), requestPhone: step === "number" };
@@ -396,6 +402,29 @@ export async function contactVoiceReply(messageId: string): Promise<boolean> {
   return handled;
 }
 
+/**
+ * Called when the WhatsApp or photo question got no usable answer and is about to be asked again. Returns true once
+ * it has been asked max_question_asks times: the step is then closed and the admin sees what they wrote. WhatsApp
+ * counts as "no", and photos stay behind a permission each time. The number itself is never skipped: without it
+ * nobody can be matched.
+ */
+async function giveUpContactStep(user: typeof users.$inferSelect, step: "whatsapp" | "photo", messageId: string, text: string | null): Promise<boolean> {
+  const phone = user.phone;
+  const key = step === "whatsapp" ? WHATSAPP_KEY : PHOTO_KEY;
+  // The first ask went out with the step before it, so this many unclear replies means this many asks.
+  const failed = await recordAsk(phone, key, await contactQuestion(step, user), messageId);
+  if (text) await recordUnclearReply(phone, key, messageId, text);
+  if (failed < (await getSetting<number>("max_question_asks"))) return false;
+  await markSkipped(phone, key);
+  const hasPhoto = step === "photo" && (await hasAnyPhoto(phone));
+  const fields = step === "whatsapp" ? { contactHasWhatsapp: false } : { photoStepDone: true, ...(hasPhoto ? { photoShareConsent: false } : {}) };
+  await db().update(users).set({ ...fields, updatedAt: new Date() }).where(eq(users.phone, phone));
+  Object.assign(user, fields);
+  if (step === "whatsapp" && user.contactPhoneVerified) await inngest.send({ id: `contact-${messageId}`, name: "profile/updated", data: { phone } });
+  if (hasPhoto) await settlePhotoRequests(phone);
+  return true;
+}
+
 const hasManyDigits = (text: string) => (toAsciiDigits(text).match(/\d/g) ?? []).length >= 6;
 
 /**
@@ -434,11 +463,17 @@ async function contactStepReply(
 
   if (step === "photo") return photoStepReply(m, user, gateKey);
 
-  let answer = parseYesNo(text);
+  const word = wordValue(await loadAnswerWords(), WHATSAPP_KEY, text);
+  let answer = word === "yes" || word === "no" ? word : parseYesNo(text);
   if (answer === "unclear" && !text.includes("?")) {
     answer = await interpretGateReply("whatsapp", await contactQuestion("whatsapp", user), text);
   }
   if (answer === "unclear") {
+    if (await giveUpContactStep(user, "whatsapp", m.id, text)) {
+      if (text.includes("?")) return false; // the agent answers it, and goes on with the photo step
+      await sendToUser(phone, `${await msg("question_skipped")}\n\n${await contactQuestion("photo", user)}`, { dedupeKey: gateKey, deferOnFailure: true });
+      return true;
+    }
     if (text.trim().split(/\s+/).length > 3) return false; // a sentence: let the agent answer and ask again
     await sendToUser(phone, await msg("whatsapp_retry"), { dedupeKey: gateKey, deferOnFailure: true });
     return true;
@@ -484,6 +519,12 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
       await sendToUser(phone, await msg("photo_send_waiting"), { dedupeKey: gateKey, deferOnFailure: true });
       return true;
     }
+    if (await giveUpContactStep(user, "photo", m.id, text)) {
+      if (text.includes("?")) return false;
+      await photoReminder(phone); // counts as this period's reminder
+      await finishOnboarding(phone, user, [await msg("photo_later_ack")], gateKey);
+      return true;
+    }
     if (text.trim().split(/\s+/).length > 3 || text.includes("?")) return false; // a sentence or a question: the agent answers and asks again
     await sendToUser(phone, await msg("photo_step_retry"), { dedupeKey: gateKey, deferOnFailure: true });
     return true;
@@ -492,6 +533,11 @@ async function photoStepReply(m: typeof messages.$inferSelect, user: typeof user
   // A photo is in: the answer is about who may see it. A yes must be explicit.
   const answer = yesNo === "no" ? "no" : yesNo === "yes" || isExplicitYes(text) ? "yes" : "unclear";
   if (answer === "unclear") {
+    if (await giveUpContactStep(user, "photo", m.id, text)) {
+      if (text.includes("?")) return false;
+      await finishOnboarding(phone, user, [], gateKey);
+      return true;
+    }
     if (text.trim().split(/\s+/).length > 3 || text.includes("?")) return false;
     await sendToUser(phone, await msg("photo_consent_question"), { dedupeKey: gateKey, deferOnFailure: true });
     return true;

@@ -41,7 +41,7 @@ export async function completionNotes(phone: string): Promise<string[]> {
   if (getChannel().enforcesServiceWindow) notes.push(await msg("check_in_hint"));
   const [user] = await db().select().from(schema.users).where(eq(schema.users.phone, phone));
   const answers = answersToValues(await loadAnswers(phone));
-  if (!meetsMinimumAge(user?.gender ?? null, answers, await getSetting("min_match_age"))) notes.push(await msg("below_legal_age"));
+  if (answers.age != null && !meetsMinimumAge(user?.gender ?? null, answers, await getSetting("min_match_age"))) notes.push(await msg("below_legal_age"));
   return notes;
 }
 

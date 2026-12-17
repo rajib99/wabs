@@ -14,6 +14,7 @@ Rules:
 - The LLM never decides matches; deterministic code does.
 - Never send one user's phone number to another except through the payment flow.
 - Follow the channel's messaging rules: no free-form sends outside its window (Messenger: 24h, then only approved non-promotional utility templates); never ask for full financial account numbers; never retry a send the platform refused (`PermanentSendError`).
+- Never ask the same question more than `max_question_asks` times (3): then it is skipped, the next one is asked, and the replies are listed on `/admin/unclear`. Use `openQuestions`, which leaves skipped ones out. The age gate, consent and the contact number cannot be skipped.
 - All config (questions, weights, thresholds, prices, messages) lives in the database and is editable from the admin panel, never hard-coded.
 
 ## Channels

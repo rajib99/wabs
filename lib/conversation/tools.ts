@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@/lib/ai";
 import { answerQuestion, askOtherParty, pastMatches, requestMoreMatches, requestNumber, respondToMatch } from "@/lib/matches";
 import { submitPayment } from "@/lib/payments";
 import { confirmProfilePhoto, declinePhoto, requestPhoto, respondToPhotoRequest, setPhotoConsent } from "@/lib/photos";
-import { isSettled, pendingQuestions, loadAnswers, loadQuestions, saveAnswer, savePreference } from "@/lib/profile";
+import { isSettled, loadAnswers, openQuestions, saveAnswer, savePreference } from "@/lib/profile";
 import { endUnderage, escalate, reportMatch } from "@/lib/safety";
 import { db, schema } from "@/lib/db";
 import { getSetting } from "@/lib/settings";
@@ -15,7 +15,7 @@ const jsonValue = z.union([z.string(), z.number(), z.array(z.union([z.string(), 
 /** Note: no tool can verify a payment, read another user, or change identity. The phone comes from the server, never from the model. */
 export const TOOL_SCHEMAS = {
   save_answer: {
-    description: "Save one profile answer the user gave, asked or volunteered. Call once per fact. marital_status is the candidate's own status; preferred_marital_status is which partners they would consider, so an answer about the partner never goes into marital_status.",
+    description: "Save one profile answer the user gave, asked or volunteered. Call once per fact. marital_status is the candidate's own status; preferred_marital_status is which partners they would consider, so an answer about the partner never goes into marital_status. A question's similar_words lists other wordings customers use and the value each one means.",
     schema: z.object({
       question_key: z.string().min(1),
       value: jsonValue,
@@ -139,7 +139,7 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
         turn.profileChanged ||= res.profileChanged;
         turn.profileCompleted ||= res.profileCompleted;
         // What the database still misses, so an answer given in the same message is not forgotten.
-        const open = res.profileComplete ? [] : pendingQuestions(await loadQuestions(), await loadAnswers(phone)).slice(0, 2);
+        const open = res.profileComplete ? [] : (await openQuestions(phone)).slice(0, 2);
         return { ok: true, stored: res.stored, profile_complete: res.profileComplete, still_unanswered: open.map((q) => ({ key: q.key, text: q.bengaliText })) };
       }
       return res;
@@ -151,9 +151,9 @@ export async function executeTool(name: ToolName, args: unknown, turn: TurnState
       return res;
     }
     case "get_next_question": {
-      const [questions, answers] = await Promise.all([loadQuestions(), loadAnswers(phone)]);
+      const [open, answers] = await Promise.all([openQuestions(phone), loadAnswers(phone)]);
       const [user] = await db().select({ complete: schema.users.profileComplete }).from(schema.users).where(eq(schema.users.phone, phone));
-      const next = user?.complete ? [] : pendingQuestions(questions, answers).slice(0, 2);
+      const next = user?.complete ? [] : open.slice(0, 2);
       turn.recheckedKeys = next.map((q) => q.key).filter((k) => answers.some((a) => a.questionKey === k && !isSettled(a)));
       return { questions: next.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options })), profile_complete: next.length === 0 };
     }

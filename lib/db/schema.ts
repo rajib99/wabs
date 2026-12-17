@@ -113,6 +113,27 @@ export const profileAnswers = pgTable("profile_answers", {
   index("profile_answers_key_idx").on(t.questionKey),
 ]);
 
+/**
+ * How often a question was put to someone who has not answered it in a way BS understands, and what they wrote.
+ * After max_question_asks the question is skipped and shown to the admin.
+ */
+export const questionAttempts = pgTable("question_attempts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  phone: phoneFk("phone"),
+  questionKey: text("question_key").notNull(), // a questions.key, or contact_whatsapp / contact_photo
+  questionText: text("question_text").notNull(),
+  // The inbound messages whose reply asked it: one entry per ask.
+  askedIn: text("asked_in").array().notNull().default(sql`'{}'::text[]`),
+  replies: jsonb("replies").$type<{ messageId: string; text: string; at: string }[]>().notNull().default([]),
+  status: text("status").notNull().default("open"), // open | skipped | answered | dismissed
+  skippedAt: ts("skipped_at"),
+  resolvedAt: ts("resolved_at"),
+  createdAt: createdAt(),
+}, (t) => [
+  uniqueIndex("question_attempts_phone_key_idx").on(t.phone, t.questionKey),
+  index("question_attempts_status_idx").on(t.status, t.skippedAt),
+]);
+
 export const preferences = pgTable("preferences", {
   id: uuid("id").primaryKey().defaultRandom(),
   phone: phoneFk("phone"),

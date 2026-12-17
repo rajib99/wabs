@@ -28,6 +28,9 @@ export async function matchStatus(user: User): Promise<string> {
 
   if (user.matchingPaused) return msg("status_paused");
   if (!user.contactPhoneVerified) return msg("status_number_unverified");
-  if (!meetsMinimumAge(user.gender, answersToValues(await loadAnswers(phone)), await getSetting("min_match_age"))) return msg("below_legal_age");
+  const answers = answersToValues(await loadAnswers(phone));
+  // Without these nobody can be proposed. They are missing only when the question was skipped after unclear replies.
+  if (answers.age == null || answers.gender == null || answers.religion == null) return msg("status_info_unclear");
+  if (!meetsMinimumAge(user.gender, answers, await getSetting("min_match_age"))) return msg("below_legal_age");
   return msg("status_searching");
 }

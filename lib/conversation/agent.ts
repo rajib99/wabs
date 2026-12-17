@@ -3,7 +3,8 @@ import { type ChatMessage, getLLM, type LLMUsage } from "@/lib/ai";
 import { audit } from "@/lib/audit";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { getNextQuestion, loadAnswers, loadQuestions, pendingQuestions, refreshCompletion } from "@/lib/profile";
+import { getNextQuestion, openQuestions, refreshCompletion, skipExhausted } from "@/lib/profile";
+import { loadAnswerWords, loadAttempts, recordAsk, recordUnclearReply, wordValue } from "@/lib/unclear";
 import { guardReply, isGreeting, looksLikeInjection } from "@/lib/safety";
 import { getSetting, msg } from "@/lib/settings";
 import { photoReminder, photoReminderDue } from "@/lib/photos";
@@ -27,7 +28,7 @@ export const replyKey = (messageId: string) => `reply-${messageId}`;
  * Its reply is then held back once, and it is told what the database still misses. Null when nothing is open.
  */
 async function unsavedReminder(phone: string): Promise<string | null> {
-  const open = pendingQuestions(await loadQuestions(), await loadAnswers(phone));
+  const open = await openQuestions(phone);
   if (!open.length) return null;
   return `Your reply was NOT sent, because no answer was saved this turn. Thanking the user does not save anything: only a successful save_answer call does. The database still has no settled answer for these questions, in this order: ${JSON.stringify(open.map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options })))}
 For every one the user has already answered, in the last message or anywhere earlier in this conversation, call save_answer now, one call per question, with an allowed value. Save only what the user really said, never a guess. Then write your reply again, in Bengali: ask the first question that is still unanswered, or ask about the last message if it was unclear. Do not mention this note, and never say that all the information is complete while a question is open.`;
@@ -62,10 +63,37 @@ async function saveMissedAnswer(question: { key: string; text: string } | null, 
   return saved;
 }
 
+/** A reply that is exactly one of the admin's similar words, for a question we asked, is saved before the model runs. */
+async function saveByWord(turn: TurnState): Promise<void> {
+  const [me] = await db().select({ complete: schema.users.profileComplete }).from(schema.users).where(eq(schema.users.phone, turn.phone));
+  if (!me || me.complete) return;
+  const [open, words, { asks }] = await Promise.all([openQuestions(turn.phone), loadAnswerWords(), loadAttempts(turn.phone)]);
+  for (const q of open) {
+    const value = asks.has(q.key) ? wordValue(words, q.key, turn.userText) : undefined;
+    if (value === undefined) continue;
+    await executeTool("save_answer", { question_key: q.key, value, source: "asked", confidence: 0.95 }, turn);
+    return;
+  }
+}
+
+/** The reply without its questions, so an answer to what the person asked survives when the question after it is dropped. */
+const withoutQuestions = (text: string) => text.split(/(?<=[।?!\n])/).filter((s) => !s.trim().endsWith("?")).join("").trim();
+
+/** Counts which open questions a reply asked. The model may reword one; then it is taken to be the next question, which it is told to ask. */
+async function countAsks(phone: string, reply: string, messageId: string) {
+  const open = await openQuestions(phone);
+  const exact = open.filter((q) => reply.includes(q.bengaliText));
+  for (const q of exact.length ? exact : open.slice(0, 1)) await recordAsk(phone, q.key, q.bengaliText, messageId);
+}
+
 /** Runs the LLM/tool loop. Tools are idempotent, so a retried step converges on the same state. */
 export async function runAgentTurn(phone: string, messageId: string, text: string): Promise<TurnResult> {
   const key = replyKey(messageId);
   if (looksLikeInjection(text)) await audit("user", "safety.injection_suspected", "message", messageId);
+
+  const turn: TurnState = { phone, messageId, userText: text, profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };
+  await saveByWord(turn);
+  const doneByWord = turn.profileCompleted;
 
   const [systemPrompt, { context, history }] = await Promise.all([getSetting<string>("system_prompt"), buildContext(phone, messageId, text)]);
   const messages: ChatMessage[] = [
@@ -75,7 +103,6 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     { role: "user", content: text },
   ];
 
-  const turn: TurnState = { phone, messageId, userText: text, profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };
   const usage: LLMUsage = { promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
   const llm = getLLM();
   let invalidCalls = 0;
@@ -143,6 +170,17 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
     const next = await getNextQuestion(phone);
     reply = [await msg("answer_noted"), ...(next && !turn.profileCompleted ? [next.bengaliText] : [])].join("\n\n");
   }
+  if (doneByWord && !acted) reply = await msg("answer_noted"); // the contact question is added below
+
+  // Never a fourth time: a question still open after max_question_asks is dropped, and the next one is asked instead.
+  if (!context.profile_complete && !turn.profileCompleted) {
+    if (context.next_question && !turn.answerSaved && !isGreeting(text)) await recordUnclearReply(phone, context.next_question.key, messageId, text);
+    if ((await skipExhausted(phone)).length) {
+      const kept = acted || text.includes("?") ? withoutQuestions(reply ?? "") : "";
+      const next = await getNextQuestion(phone);
+      reply = [kept || (await msg(turn.answerSaved ? "answer_noted" : "question_skipped")), ...(next ? [next.bengaliText] : [])].join("\n\n");
+    }
+  }
   // An answer can also settle by being double-checked, with nothing saved this turn: completion is checked every
   // time, or the person would never reach the number, WhatsApp and photo steps.
   if (!context.profile_complete && !turn.profileCompleted) turn.profileCompleted = (await refreshCompletion(phone)).profileCompleted;
@@ -172,5 +210,6 @@ export async function runAgentTurn(phone: string, messageId: string, text: strin
 
   await markConfirmationsAsked(phone, [...context.to_confirm.map((c) => c.question_key), ...(turn.recheckedKeys ?? [])]);
   await queueText(phone, finalText, key, usage);
+  if (!context.profile_complete && !turn.profileCompleted) await countAsks(phone, finalText, messageId);
   return { replyKey: key, profileChanged: turn.profileChanged, profileCompleted: turn.profileCompleted, requestPhone: contactStep === "number" };
 }

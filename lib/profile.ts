@@ -2,6 +2,8 @@ import { and, asc, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { normalizeDistrict, normalizeLocation } from "@/lib/matching/districts";
 import { toAsciiDigits } from "@/lib/text";
+import { loadAnswerWords, loadAttempts, markAnswered, markSkipped, wordValue } from "@/lib/unclear";
+import { getSetting } from "@/lib/settings";
 
 export type Question = typeof schema.questions.$inferSelect;
 export type Answer = typeof schema.profileAnswers.$inferSelect;
@@ -43,23 +45,37 @@ export const loadAnswers = (phone: string) =>
 export const answersToValues = (rows: Pick<Answer, "questionKey" | "value">[]) =>
   Object.fromEntries(rows.map((r) => [r.questionKey, r.value]));
 
-/** Pure selection logic: unanswered active questions whose condition holds, in priority order. */
-export function pendingQuestions(questions: Question[], answers: Answer[]): Question[] {
+/** Pure selection logic: unanswered active questions whose condition holds, in priority order. Skipped ones are never asked again. */
+export function pendingQuestions(questions: Question[], answers: Answer[], skipped: ReadonlySet<string> = new Set()): Question[] {
   const byKey = new Map(answers.map((a) => [a.questionKey, a]));
   const values = answersToValues(answers);
-  const pending = questions.filter((q) => q.active && !isSettled(byKey.get(q.key)) && conditionMet(q.askCondition, values));
+  const pending = questions.filter((q) => q.active && !skipped.has(q.key) && !isSettled(byKey.get(q.key)) && conditionMet(q.askCondition, values));
   // A profile reopened for the marital wish owes only that: optional questions they skipped earlier are not brought up again.
   const required = pending.filter((q) => q.required);
   return required.length === 1 && required[0]!.key === MARITAL_WISH_KEY ? required : pending;
 }
 
-export async function getNextQuestion(phone: string): Promise<Question | null> {
-  const [questions, answers] = await Promise.all([loadQuestions(), loadAnswers(phone)]);
-  return pendingQuestions(questions, answers)[0] ?? null;
+/** What is still to be asked of this person, in order. */
+export async function openQuestions(phone: string): Promise<Question[]> {
+  const [questions, answers, { skipped }] = await Promise.all([loadQuestions(), loadAnswers(phone), loadAttempts(phone)]);
+  return pendingQuestions(questions, answers, skipped);
 }
 
-export function isProfileComplete(questions: Question[], answers: Answer[]): boolean {
-  return pendingQuestions(questions, answers).every((q) => !q.required);
+export const getNextQuestion = async (phone: string): Promise<Question | null> => (await openQuestions(phone))[0] ?? null;
+
+/** Drops the next question, and the one after it, as long as it was already asked max_question_asks times. Returns the dropped keys. */
+export async function skipExhausted(phone: string): Promise<string[]> {
+  const [max, { asks }] = await Promise.all([getSetting<number>("max_question_asks"), loadAttempts(phone)]);
+  const dropped: string[] = [];
+  for (let next = await getNextQuestion(phone); next && (asks.get(next.key) ?? 0) >= max && !dropped.includes(next.key); next = await getNextQuestion(phone)) {
+    await markSkipped(phone, next.key);
+    dropped.push(next.key);
+  }
+  return dropped;
+}
+
+export function isProfileComplete(questions: Question[], answers: Answer[], skipped?: ReadonlySet<string>): boolean {
+  return pendingQuestions(questions, answers, skipped).every((q) => !q.required);
 }
 
 function matchOption(options: Option[], input: unknown): string | null {
@@ -139,12 +155,17 @@ export async function saveAnswer(args: {
   phone: string; questionKey: string; value: unknown; source: "asked" | "volunteered" | "inferred"; confidence: number; messageId?: string;
   /** The person answered this very question: their own words are the answer to a free-text one, however vague. */
   directReply?: boolean;
+  /** Saved by an admin, not in the conversation: a follow-up question it opens must not take a finished profile out of matching. */
+  keepCompletion?: boolean;
 }): Promise<SaveResult> {
   const d = db();
   const [question] = await d.select().from(schema.questions)
     .where(and(eq(schema.questions.key, args.questionKey), eq(schema.questions.active, true)));
   if (!question) return { ok: false, error: `unknown question_key ${args.questionKey}` };
-  const parsed = validateAnswer(question, args.value);
+  // Free text is kept as written; everywhere else the admin's similar words are understood first.
+  const words = question.fieldType === "text" ? {} : await loadAnswerWords();
+  const known = (v: unknown) => wordValue(words, question.key, v) ?? v;
+  const parsed = validateAnswer(question, Array.isArray(args.value) ? args.value.flatMap(known) : known(args.value));
   if (!parsed.ok) return { ok: false, error: parsed.error };
   const confidence = args.directReply && question.fieldType === "text" ? Math.max(args.confidence, CONFIDENT) : args.confidence;
 
@@ -181,6 +202,11 @@ export async function saveAnswer(args: {
   if (args.questionKey === "created_by_relation") mirror.createdByRelation = parsed.value as string;
   if (Object.keys(mirror).length) await d.update(schema.users).set(mirror).where(eq(schema.users.phone, args.phone));
 
+  if (confidence >= CONFIDENT) await markAnswered(args.phone, args.questionKey);
+  if (args.keepCompletion) {
+    const [u] = await d.select({ complete: schema.users.profileComplete }).from(schema.users).where(eq(schema.users.phone, args.phone));
+    if (u?.complete) return { ok: true, stored: true, profileChanged: changed, profileCompleted: false, profileComplete: true };
+  }
   const completion = await refreshCompletion(args.phone);
   return { ok: true, stored: true, profileChanged: changed, ...completion };
 }
@@ -190,17 +216,17 @@ export async function saveAnswer(args: {
  * proposed to. Reopens such a profile so the question is asked; returns false when there is nothing to ask.
  */
 export async function reopenForMaritalWish(phone: string): Promise<boolean> {
-  const missing = pendingQuestions(await loadQuestions(), await loadAnswers(phone)).some((q) => q.key === MARITAL_WISH_KEY && q.required);
+  const missing = (await openQuestions(phone)).some((q) => q.key === MARITAL_WISH_KEY && q.required);
   return missing && !(await refreshCompletion(phone)).profileComplete;
 }
 
 /** Re-evaluates completion. `profileCompleted` is true only on the transition to complete. */
 export async function refreshCompletion(phone: string) {
   const d = db();
-  const [questions, answers, [user]] = await Promise.all([
-    loadQuestions(), loadAnswers(phone), d.select().from(schema.users).where(eq(schema.users.phone, phone)),
+  const [questions, answers, { skipped }, [user]] = await Promise.all([
+    loadQuestions(), loadAnswers(phone), loadAttempts(phone), d.select().from(schema.users).where(eq(schema.users.phone, phone)),
   ]);
-  const profileComplete = isProfileComplete(questions, answers);
+  const profileComplete = isProfileComplete(questions, answers, skipped);
   if (profileComplete === user?.profileComplete) return { profileComplete, profileCompleted: false };
   await d.update(schema.users)
     .set({ profileComplete, profileCompletedAt: profileComplete ? new Date() : null, updatedAt: new Date() })

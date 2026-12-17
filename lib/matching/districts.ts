@@ -26,6 +26,13 @@ for (const [alias, slug] of Object.entries({ chittagong: "chattogram", comilla: 
 
 export const allDistricts = () => [...bnName.entries()].map(([slug, bn]) => ({ slug, bn }));
 
+/** Everything a preferred location can be: any, a division, a district. */
+export const allLocations = () => [
+  { value: "any", label: "যেকোনো" },
+  ...Object.entries(DIVISIONS).map(([slug, d]) => ({ value: `div:${slug}`, label: `${d.bn} বিভাগ` })),
+  ...allDistricts().map((d) => ({ value: d.slug, label: d.bn })),
+];
+
 export function normalizeDistrict(input: string): string | null {
   return byAlias.get(input.trim().toLowerCase().replace(/\s+জেলা$/, "").replace(/[\s'-]+/g, "_")) ?? null;
 }

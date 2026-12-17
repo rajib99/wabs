@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS } from "@/lib/settings-defaults";
 export const sentEvents = () => (globalThis as unknown as { __sentEvents: { name: string; id?: string; data: Record<string, unknown> }[] }).__sentEvents;
 
 export async function resetDb() {
-  await db().execute(sql`TRUNCATE users, messages, message_embeddings, questions, profile_answers, preferences, photos, matches, match_questions, photo_requests, payments, settings, admin_users, audit_log, escalations CASCADE`);
+  await db().execute(sql`TRUNCATE users, messages, message_embeddings, questions, question_attempts, profile_answers, preferences, photos, matches, match_questions, photo_requests, payments, settings, admin_users, audit_log, escalations CASCADE`);
   await db().insert(schema.questions).values(QUESTION_SEED);
   await db().insert(schema.settings).values(Object.entries({ ...DEFAULT_SETTINGS, bkash_number: "01700000000" }).map(([key, value]) => ({ key, value })));
 }

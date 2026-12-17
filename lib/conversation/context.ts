@@ -7,6 +7,7 @@ import { PAYABLE_STATES, paymentInfo, pendingPaymentsForUser } from "@/lib/payme
 import { approvedPhoto, hasAnyPhoto } from "@/lib/photos";
 import { toBengaliDigits } from "@/lib/text";
 import { answersToValues, conditionMet, CONFIDENT, isSettled, loadAnswers, loadQuestions, pendingQuestions } from "@/lib/profile";
+import { loadAnswerWords, loadAttempts } from "@/lib/unclear";
 import { type ContactStep, pendingContactStep } from "./contact";
 import { matchStatus } from "./status";
 
@@ -21,7 +22,7 @@ export type AgentContext = {
   /** Set once every question is answered and the system is waiting for the contact number or the WhatsApp answer. */
   contact_step: ContactStep;
   preferences: { field: string; operator: string; value: unknown; is_dealbreaker: boolean }[];
-  questions: { key: string; text: string; type: string; options: unknown; answered: boolean }[];
+  questions: { key: string; text: string; type: string; options: unknown; answered: boolean; similar_words?: Record<string, unknown> }[];
   to_confirm: { question_key: string; value: unknown }[];
   /** step: offered (asked whether to see details; card is null until then), viewing, waiting_for_other_side, both_interested, number_shared. */
   active_matches: { match_id: string; step: string; match_percent: string; payment_open: boolean; number_requested: boolean; card: string | null }[];
@@ -97,10 +98,10 @@ export async function buildContext(phone: string, messageId: string, text: strin
     d.select().from(preferences).where(eq(preferences.phone, phone)),
     visibleMatches(phone), pendingPaymentsForUser(phone),
   ]);
-  const [questionsForMe, sentCount] = await Promise.all([questionsFor(phone), matchesSentCount(phone)]);
+  const [questionsForMe, sentCount, words, { skipped }] = await Promise.all([questionsFor(phone), matchesSentCount(phone), loadAnswerWords(), loadAttempts(phone)]);
   const [user] = await d.select().from(schema.users).where(eq(schema.users.phone, phone));
   const byKey = new Map(answers.map((a) => [a.questionKey, a]));
-  const nextQuestion = user?.profileComplete ? undefined : pendingQuestions(questions, answers)[0];
+  const nextQuestion = user?.profileComplete ? undefined : pendingQuestions(questions, answers, skipped)[0];
 
   const requests = await d.select().from(photoRequests).where(and(eq(photoRequests.owner, phone), eq(photoRequests.status, "pending")));
   const [unconfirmed] = await d.select({ n: sql<number>`count(*)::int` }).from(photos).where(and(eq(photos.phone, phone), isNull(photos.ownerConfirmedAt)));
@@ -126,7 +127,12 @@ export async function buildContext(phone: string, messageId: string, text: strin
     preferences: prefs.map((p) => ({ field: p.field, operator: p.operator, value: p.value, is_dealbreaker: p.isDealbreaker })),
     // Only the questions that apply to this person: an unemployed person is never asked about income.
     // Once the profile is complete nothing is left to ask, optional questions included.
-    questions: questions.filter((q) => conditionMet(q.askCondition, answersToValues(answers))).map((q) => ({ key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options, answered: !!user?.profileComplete || isSettled(byKey.get(q.key)) })),
+    questions: questions.filter((q) => conditionMet(q.askCondition, answersToValues(answers))).map((q) => ({
+      key: q.key, text: q.bengaliText, type: q.fieldType, options: q.options,
+      // A skipped question counts as dealt with: it is not brought up again.
+      answered: !!user?.profileComplete || skipped.has(q.key) || isSettled(byKey.get(q.key)),
+      ...(words[q.key]?.length ? { similar_words: Object.fromEntries(words[q.key]!.map((w) => [w.word, w.value])) } : {}),
+    })),
     to_confirm: user?.profileComplete ? [] : answers.filter((a) => a.confidence < CONFIDENT && !a.confirmAskedAt).map((a) => ({ question_key: a.questionKey, value: a.value })),
     active_matches: activeMatches,
     next_question: nextQuestion ? { key: nextQuestion.key, text: nextQuestion.bengaliText } : null,

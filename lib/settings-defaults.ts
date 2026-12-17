@@ -36,6 +36,9 @@ export const DEFAULT_MESSAGES = {
   status_both_interested: "সুখবর! আপনার প্রস্তাবে দুই পক্ষই আগ্রহী। ফোন নম্বর চাইলে \"নম্বর\" লিখুন।",
   status_payment_pending: "আপনার পেমেন্টের তথ্য পেয়েছি, আমাদের টিম যাচাই করছে। যাচাই হলেই পরের ধাপ জানাব।",
   status_paused: "আপনাকে একটি প্রস্তাবের ফোন নম্বর দেওয়া হয়েছে, তাই নতুন প্রস্তাব খোঁজা আপাতত বন্ধ আছে। নতুন প্রস্তাব চাইলে \"আরও প্রস্তাব চাই\" লিখুন।",
+  status_info_unclear: "আপনার একটি জরুরি তথ্য আমরা ঠিকমতো বুঝতে পারিনি, তাই প্রস্তাব খোঁজা এখনো শুরু হয়নি। আমাদের টিম বিষয়টি দেখছে।",
+  // After max_question_asks tries. The next question follows in the same message.
+  question_skipped: "ঠিক আছে, এই প্রশ্নটি আপাতত থাক।",
   contact_done: "ধন্যবাদ! আপনার প্রোফাইল সম্পূর্ণ হয়েছে। উপযুক্ত প্রস্তাব পেলে আমরা আবার মেসেজ দেব।",
   contact_done_unverified: "ধন্যবাদ! আপনার প্রোফাইল সম্পূর্ণ হয়েছে। নম্বরটি আমাদের টিম যাচাই করবে, যাচাইয়ের পর প্রস্তাব পাঠানো শুরু হবে। উপযুক্ত প্রস্তাব পেলে আমরা আবার মেসেজ দেব।",
   stop_info: "আপনার প্রোফাইল, ছবি ও কথোপকথন মুছে ফেলতে শুধু STOP লিখে পাঠান।",
@@ -133,6 +136,10 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   match_threshold: 70,
   match_weights: DEFAULT_MATCH_WEIGHTS,
   daily_intro_limit: 3,
+  // A question is put to someone at most this many times; then it is skipped and listed for the admin.
+  max_question_asks: 3,
+  // Other ways people write an answer, added by the admin: { question key: [{ word, value }] }.
+  answer_words: {} as Record<string, { word: string; value: unknown }[]>,
   min_age_gate: 18,
   // Bangladesh Child Marriage Restraint Act 2017: men 21, women 18. Applied as a hard matching filter.
   min_match_age: { male: 21, female: 18 },
