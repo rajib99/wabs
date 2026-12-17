@@ -382,7 +382,7 @@ export async function addRuleAction(form: FormData): Promise<ActionResult> {
 export async function updateRuleAction(form: FormData): Promise<ActionResult> {
   return attempt("নিয়ম সংরক্ষিত হয়েছে", async () => {
     const { email } = await requireRole("owner");
-    const rule = await updateRule(str(form, "id"), { ...ruleFields(form), off: form.get("active") !== "on" });
+    const rule = await updateRule(str(form, "id"), { ...ruleFields(form), off: form.get("active") !== "on", unlessAgreed: form.get("unless_agreed") === "on" });
     await audit(email, "match_rule.updated", "match_rule", rule.id, rule);
     revalidatePath("/admin/rules");
   });

@@ -18,6 +18,8 @@ export type FieldRule = {
   missingOk?: boolean;
   min?: number | null;
   max?: number | null;
+  /** gap on age: a groom who is not older is still fine when the two accept it themselves (see acceptYoungerGroom). */
+  unlessAgreed?: boolean;
   side?: "male" | "female" | "any";
   value?: string;
   /** gap on a choice question: its options from lowest to highest. Filled in from the question bank when rules are loaded. */
@@ -28,6 +30,27 @@ export type Answers = Record<string, unknown>;
 export type BreakdownEntry = { field: string; weight: number; a_to_b: number; b_to_a: number; points: number };
 
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v == null ? [] : [String(v)]);
+
+export const YOUNGER_GROOM_KEY = "younger_groom_ok";
+
+/**
+ * Do both accept a groom who is not older than the bride? At least one must have said so: in words, or by wanting only
+ * partners on that side of their own age. The other must have said so too, or have this very age inside the range they
+ * gave. A plain "no" always wins, and a range that merely reaches past their own age is not "saying so".
+ */
+export function acceptYoungerGroom(a: Answers, b: Answers): boolean {
+  const range = (x: Answers) => x.preferred_age_range as { min: number; max: number } | undefined;
+  const saidSo = (x: Answers) => {
+    if (x[YOUNGER_GROOM_KEY] != null) return x[YOUNGER_GROOM_KEY] === "yes";
+    const r = range(x);
+    return !!r && (x.gender === "male" ? r.min >= Number(x.age) : r.max <= Number(x.age));
+  };
+  const accepts = (x: Answers, partner: Answers) => {
+    const r = range(x);
+    return saidSo(x) || (x[YOUNGER_GROOM_KEY] !== "no" && !!r && Number(partner.age) >= r.min && Number(partner.age) <= r.max);
+  };
+  return (saidSo(a) || saidSo(b)) && accepts(a, b) && accepts(b, a);
+}
 
 /** How well `candidate` fits what `seeker` wants on one field, from 0 to 1. No stated preference counts as a full fit. */
 export function fieldFit(rule: FieldRule, seeker: Answers, candidate: Answers): number {
@@ -45,6 +68,7 @@ export function fieldFit(rule: FieldRule, seeker: Answers, candidate: Answers): 
     const rank = (v: unknown) => (v == null ? NaN : rule.order ? (rule.order.includes(String(v)) ? rule.order.indexOf(String(v)) : NaN) : Number(v));
     const diff = seeker.gender === "male" ? rank(want) - rank(have) : rank(have) - rank(want);
     if (!Number.isFinite(diff)) return rule.missingOk ? 1 : 0; // e.g. "other", which has no place in the order
+    if (rule.unlessAgreed && diff < (rule.min ?? -Infinity)) return acceptYoungerGroom(seeker, candidate) ? 1 : 0;
     return diff >= (rule.min ?? -Infinity) && diff <= (rule.max ?? Infinity) ? 1 : 0;
   }
   if (want == null) return rule.rule === "district_distance" ? districtFit([String(seeker[rule.field] ?? "")], have) : 1;

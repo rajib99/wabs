@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import { db, schema } from "@/lib/db";
 import { findMatches, hardFilteredCandidates } from "@/lib/matching/find";
 import { addRule, deleteRule, loadRules, ruleChoices, type RuleEdit, rulesEffect, storedRules, updateRule } from "@/lib/matching/rules";
-import { type FieldRule, fieldFit, passesMustRules, scorePair } from "@/lib/matching/score";
+import { acceptYoungerGroom, type FieldRule, fieldFit, passesMustRules, scorePair } from "@/lib/matching/score";
 import { setSetting } from "@/lib/settings";
 import { DEFAULT_MATCH_WEIGHTS } from "@/lib/settings-defaults";
-import { makeUser } from "./helpers";
+import { readFileSync } from "node:fs";
+import { sql } from "drizzle-orm";
+import { executeTool } from "@/lib/conversation/tools";
+import { getNextQuestion } from "@/lib/profile";
+import { getSetting } from "@/lib/settings";
+import { inbound, makeUser } from "./helpers";
 
 const M = "+8801711000901";
 const F = "+8801711000902";
@@ -112,5 +117,68 @@ describe("editing rules", () => {
     expect(await hardFilteredCandidates(M, "male")).toHaveLength(0);
     await setSetting("match_marital_wish", false);
     expect(await hardFilteredCandidates(M, "male")).toHaveLength(1);
+  });
+});
+
+describe("the groom is older than the bride", () => {
+  const pair = async (man: Record<string, unknown>, woman: Record<string, unknown>) => {
+    await db().delete(schema.matches); await db().delete(schema.users);
+    await makeUser(M, "male", man); await makeUser(F, "female", woman);
+    return [await matched(), (await db().delete(schema.matches), (await findMatches(F)).length === 1)];
+  };
+  const wide = { min: 18, max: 45 };
+  it("by default, whatever ranges they gave and whoever is searched for", async () => {
+    expect(await pair({ age: 28 }, { age: 27 })).toEqual([true, true]);
+    expect(await pair({ age: 28 }, { age: 28 })).toEqual([false, false]);
+    expect(await pair({ age: 28, preferred_age_range: wide }, { age: 30, preferred_age_range: wide })).toEqual([false, false]);
+  });
+  it("unless one said otherwise and the other accepts that age", async () => {
+    expect(await pair({ age: 28, younger_groom_ok: "yes" }, { age: 30, preferred_age_range: wide })).toEqual([true, true]);
+    expect(await pair({ age: 28, preferred_age_range: wide }, { age: 30, younger_groom_ok: "yes" })).toEqual([true, true]);
+    // She gave a range he is not in, or said no: his yes does not decide for her.
+    expect(await pair({ age: 28, younger_groom_ok: "yes" }, { age: 30, preferred_age_range: { min: 31, max: 40 } })).toEqual([false, false]);
+    expect(await pair({ age: 28, younger_groom_ok: "yes" }, { age: 30, preferred_age_range: wide, younger_groom_ok: "no" })).toEqual([false, false]);
+  });
+  it("wanting only older brides, or only younger grooms, is saying so; a range that just reaches past is not", () => {
+    const man = (min: number, max: number) => ({ gender: "male", age: 28, preferred_age_range: { min, max } });
+    const woman = (min: number, max: number) => ({ gender: "female", age: 30, preferred_age_range: { min, max } });
+    expect(acceptYoungerGroom(man(29, 35), woman(25, 40))).toBe(true);
+    expect(acceptYoungerGroom(woman(24, 29), man(20, 32))).toBe(true);
+    expect(acceptYoungerGroom(man(22, 35), woman(25, 40))).toBe(false);
+  });
+  it("is an ordinary rule: the gap can be changed, and the exception or the rule switched off", async () => {
+    const id = (await storedRules()).find((r) => r.rule === "gap" && r.field === "age")!.id;
+    const his = { age: 28, younger_groom_ok: "yes" }, hers = { age: 30, preferred_age_range: wide };
+    await updateRule(id, { ...must, min: 1, unlessAgreed: false });
+    expect(await pair(his, hers)).toEqual([false, false]);
+    await updateRule(id, { ...must, min: 3, max: 10, unlessAgreed: true });
+    expect(await pair({ age: 28 }, { age: 26 })).toEqual([false, false]);
+    expect(await pair({ age: 40 }, { age: 26 })).toEqual([false, false]);
+    await updateRule(id, { ...must, min: 1, off: true });
+    expect(await pair({ age: 28 }, { age: 30 })).toEqual([true, true]);
+  });
+  it("is never asked about; what they say is saved, a guess is not", async () => {
+    await makeUser(M, "male", {}, { profileComplete: false });
+    await db().execute(sql`DELETE FROM profile_answers WHERE question_key = 'partner_expectation'`);
+    expect((await getNextQuestion(M))!.key).not.toBe("younger_groom_ok");
+    const turn = { phone: M, messageId: (await inbound(M, "x")).id, userText: "", profileChanged: false, profileCompleted: false, ended: null, photoAsked: false };
+    const save = (source: string, confidence = 0.95) => executeTool("save_answer", { question_key: "younger_groom_ok", value: "yes", source, confidence }, turn);
+    expect(await save("inferred")).toMatchObject({ ok: false });
+    expect(await save("volunteered", 0.6)).toMatchObject({ ok: false });
+    expect(await save("volunteered")).toMatchObject({ ok: true, stored: true });
+  });
+  it("the migration adds the same rule and question to a running service, once, and keeps edited rules", async () => {
+    const run = async () => { for (const st of readFileSync("drizzle/0019_groom_older.sql", "utf8").split("--> statement-breakpoint")) await db().execute(sql.raw(st)); };
+    const question = async () => (await db().select().from(schema.questions)).filter((q) => q.key === "younger_groom_ok").map((q) => ({ ...q, order: 0 }));
+    const seeded = await question();
+    await db().execute(sql`DELETE FROM questions WHERE key = 'younger_groom_ok'`);
+    await setSetting("match_weights", DEFAULT_MATCH_WEIGHTS.slice(0, 6));
+    await run(); await run();
+    expect(await question()).toEqual(seeded);
+    expect(await getSetting("match_weights")).toEqual(DEFAULT_MATCH_WEIGHTS);
+    const edited = [{ field: "age", rule: "gap", weight: 0, must: true, min: 5, max: 9, id: "x" }];
+    await setSetting("match_weights", edited);
+    await run();
+    expect(await getSetting("match_weights")).toEqual(edited);
   });
 });

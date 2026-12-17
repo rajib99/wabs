@@ -36,6 +36,9 @@ function RuleFields({ kind, rule }: { kind: RuleKind; rule?: StoredRule }) {
         {(rule ? rule.rule === "range" : kind === "wish") && number("tolerance", rule ? "পছন্দের বাইরে কত পর্যন্ত চলবে" : "বাইরে কত পর্যন্ত চলবে (শুধু বয়সের মতো সংখ্যায়)", rule?.tolerance ?? 0, { min: "0" })}
       </div>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="missing_ok" defaultChecked={rule ? !!rule.missingOk : true} />কেউ প্রশ্নটির উত্তর না দিলে মিলেছে ধরা হবে</label>
+      {rule?.rule === "gap" && rule.field === "age" && (
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="unless_agreed" defaultChecked={!!rule.unlessAgreed} />গ্রাহক নিজে বললে পাত্রের বয়স সমান বা কম হলেও চলবে (অন্য পক্ষেরও আপত্তি না থাকলে)</label>
+      )}
     </>
   );
 }
@@ -51,7 +54,7 @@ export default async function RulesPage() {
   const total = rules.filter((r) => !r.must && !r.off).reduce((sum, r) => sum + r.weight, 0);
   const kindOf = (r: StoredRule): RuleKind => (r.rule === "exact" || r.rule === "gap" || r.rule === "exclude" ? r.rule : "wish");
   const known = new Set(bank.map((q) => q.key));
-  const sections: [string, StoredRule[]][] = [["অবশ্যই মিলতে হবে (আপনার যোগ করা)", rules.filter((r) => r.must)], [`পয়েন্টের নিয়ম (মোট ${total})`, rules.filter((r) => !r.must)]];
+  const sections: [string, StoredRule[]][] = [["অবশ্যই মিলতে হবে", rules.filter((r) => r.must)], [`পয়েন্টের নিয়ম (মোট ${total})`, rules.filter((r) => !r.must)]];
   return (
     <>
       <PageTitle>ম্যাচিং নিয়ম</PageTitle>
