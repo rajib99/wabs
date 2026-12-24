@@ -1,3 +1,4 @@
+import { hasToolMarkup, stripToolMarkup } from "@/lib/ai/text-tool-calls";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { type ChatMessage, getLLM, type LLMUsage } from "@/lib/ai";
 import { audit } from "@/lib/audit";
@@ -197,6 +198,11 @@ export async function runAgentTurn(phone: string, messageId: string, written: st
 
   const bkash = context.payment_info?.bkash_number;
   const [me] = await db().select().from(schema.users).where(eq(schema.users.phone, phone));
+  // Whatever the model wrote, tool markup is never shown: what is left after removing it, or the safe reply.
+  if (reply && hasToolMarkup(reply)) {
+    logger.warn({ messageId }, "tool markup removed from a reply");
+    reply = stripToolMarkup(reply);
+  }
   let finalText = guardReply(reply?.trim() || (await msg("fallback")), [...(me?.contactPhone ? [me.contactPhone] : []), ...(bkash ? [bkash] : [])]);
 
   // All questions answered: the system itself asks for the contact number, then about WhatsApp.

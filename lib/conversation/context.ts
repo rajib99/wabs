@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { getEmbedder } from "@/lib/ai";
+import { hasToolMarkup, stripToolMarkup } from "@/lib/ai/text-tool-calls";
 import { db, schema } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { cardFields, matchCardText, matchesSentCount, otherParty, questionsFor, stepFor, visibleMatches } from "@/lib/matches";
@@ -59,6 +60,8 @@ export const historyText = (m: { rawText: string | null; transcript: string | nu
   if (m.dedupeKey?.startsWith(VOICE_NOTICE_KEY)) return null;
   // Outside the window only a generic alert went out; the user has not seen this message yet.
   if (m.type === "template" || m.type === "notification") return `[Only a short alert reached the user; NOT yet shown to them: ${m.rawText ?? ""}]`;
+  // A reply that once leaked tool markup must not teach the model to write it again.
+  if (m.direction === "outbound" && hasToolMarkup(m.rawText)) return stripToolMarkup(m.rawText!) || null;
   return m.transcript ?? m.rawText ?? (m.type === "image" ? "[ছবি]" : m.type === "document" ? "[ফাইল]" : null);
 };
 

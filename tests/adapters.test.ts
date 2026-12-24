@@ -75,6 +75,19 @@ describe("DeepSeekProvider", () => {
     expect(seen[0]!.auth).toBe("Bearer k");
     vi.unstubAllEnvs();
   });
+  it("a tool call written as text in the reply comes back as a real tool call", async () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "k"); vi.stubEnv("DEEPSEEK_BASE_URL", base);
+    const content = '<invoke name="respond_to_match">\n<parameter name="match_id">m1</parameter>\n<parameter name="action">see_details</parameter>\n</invoke>';
+    handler = () => ({ json: {
+      id: "1", object: "chat.completion", created: 1, model: "deepseek-chat",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    } });
+    const res = await new DeepSeekProvider().chat({ messages: [{ role: "user", content: "ha" }], tools: TOOL_DEFINITIONS });
+    expect(res.content).toBeNull();
+    expect(res.toolCalls).toEqual([{ id: "text-call-0", name: "respond_to_match", arguments: JSON.stringify({ match_id: "m1", action: "see_details" }) }]);
+    vi.unstubAllEnvs();
+  });
   it("tool definitions are valid object schemas", () => {
     for (const t of TOOL_DEFINITIONS) expect(t.function.parameters.type).toBe("object");
   });

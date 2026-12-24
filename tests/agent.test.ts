@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type ChatMessage, type LLMProvider, type LLMResult, setAiForTests } from "@/lib/ai";
 import { MockEmbedder } from "@/lib/ai/embedder";
 import { MockLLMProvider } from "@/lib/ai/mock-llm";
+import { recoverTextToolCalls } from "@/lib/ai/text-tool-calls";
+import { TOOL_DEFINITIONS } from "@/lib/conversation/tools";
 import { runAgentTurn } from "@/lib/conversation/agent";
 import { embedMessage } from "@/lib/conversation/pipeline";
 import { sendQueued } from "@/lib/conversation/outbound";
@@ -198,5 +200,32 @@ describe("semantic memory", () => {
     await runAgentTurn(P, m.id, "হাই");
     expect(llm.calls).toHaveLength(1);
     setAiForTests({ embedder: new MockEmbedder() });
+  });
+});
+
+describe("tool calls the model wrote as text", () => {
+  const leak = (id: string) => `<invoke name="respond_to_match">\n<parameter name="match_id">${id}</parameter>\n<parameter name="action">see_details</parameter>\n</invoke>`;
+  it("are carried out (the details are opened) and never shown", async () => {
+    await makeUser(P, "male"); await makeUser("+8801711000402", "female");
+    const m = await makeMatch(P, "+8801711000402", "offered_to_both");
+    const llm = new Scripted([{ content: leak(m.id) }, { content: "এই যে প্রস্তাবের বিস্তারিত।" }]);
+    const recovering: LLMProvider = { chat: async (req) => recoverTextToolCalls(await llm.chat(req), TOOL_DEFINITIONS) };
+    const { reply } = await say(recovering, "ha");
+    const toolReply = llm.calls[1]!.find((x) => x.role === "tool");
+    expect(JSON.parse(String(toolReply!.content))).toMatchObject({ ok: true });
+    expect(reply).not.toContain("<");
+    expect(reply).toContain("বিস্তারিত");
+  });
+  it("left in a reply anyway, are cut out, or the safe reply goes instead; old ones are hidden from the model", async () => {
+    await active();
+    const { reply } = await say(new Scripted([{ content: leak("x") }]), "ha");
+    expect(reply).not.toMatch(/invoke|parameter/);
+    expect(reply.length).toBeGreaterThan(0);
+    const { loadHistory } = await import("@/lib/conversation/context");
+    await db().insert(schema.messages).values({ phone: P, direction: "outbound", type: "text", rawText: `ঠিক আছে।\n${leak("y")}`, status: "sent" });
+    const m = await inbound(P, "?");
+    const items = (await loadHistory(P, m.id)).items.map((h) => h.content);
+    expect(items.join("\n")).not.toContain("invoke");
+    expect(items).toContain("ঠিক আছে।");
   });
 });
