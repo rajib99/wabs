@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { env } from "@/lib/env";
+import { recoverTextToolCalls } from "./text-tool-calls";
 import type { ChatMessage, LLMProvider, LLMResult, ToolDefinition } from "./types";
 
 export class DeepSeekProvider implements LLMProvider {
@@ -21,7 +22,7 @@ export class DeepSeekProvider implements LLMProvider {
     const message = res.choices[0]?.message;
     if (!message) throw new Error("DeepSeek returned no choices");
     const usage = res.usage as (typeof res.usage & { prompt_cache_hit_tokens?: number }) | undefined;
-    return {
+    return recoverTextToolCalls({
       content: message.content,
       toolCalls: (message.tool_calls ?? []).flatMap((c) =>
         c.type === "function" ? [{ id: c.id, name: c.function.name, arguments: c.function.arguments }] : [],
@@ -31,6 +32,6 @@ export class DeepSeekProvider implements LLMProvider {
         completionTokens: usage?.completion_tokens ?? 0,
         cachedTokens: usage?.prompt_cache_hit_tokens ?? 0,
       },
-    };
+    }, tools);
   }
 }
