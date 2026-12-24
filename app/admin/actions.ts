@@ -18,7 +18,7 @@ import { notificationTopics } from "@/lib/conversation/notification-tokens";
 import { db, schema } from "@/lib/db";
 import { addRule, deleteRule, type RuleEdit, updateRule } from "@/lib/matching/rules";
 import { rejectPayment, verifyPayment } from "@/lib/payments";
-import { eraseUser } from "@/lib/safety";
+import { blockUser, eraseUser } from "@/lib/safety";
 import { getSetting, setSetting } from "@/lib/settings";
 import { DEFAULT_MESSAGES } from "@/lib/settings-defaults";
 import { getStorage } from "@/lib/storage";
@@ -95,14 +95,24 @@ export async function resolveEscalationAction(form: FormData): Promise<ActionRes
 
 // ---- Users (owner) ----
 export async function setBlockedAction(form: FormData): Promise<ActionResult> {
-  return attempt("ব্লক অবস্থা পরিবর্তন হয়েছে", async () => {
+  let note = "আনব্লক করা হয়েছে";
+  const result = await attempt(note, async () => {
     const { email } = await requireRole("owner");
     const phone = str(form, "phone");
-    const blocked = str(form, "blocked") === "true";
-    await db().update(schema.users).set({ blocked, updatedAt: new Date() }).where(eq(schema.users.phone, phone));
-    await audit(email, blocked ? "user.blocked" : "user.unblocked", "user", phone);
+    if (str(form, "blocked") === "true") {
+      const { told, closed } = await blockUser(phone, email, { notify: form.get("notify") === "on" });
+      const sent = told === "sent" ? "ব্লক করা হয়েছে, এবং তাঁকে জানানো হয়েছে।"
+        : told === "skipped_window" ? "ব্লক করা হয়েছে। তাঁর শেষ মেসেজের পর ২৪ ঘণ্টা পেরিয়ে যাওয়ায় Messenger মেসেজটি পাঠাতে দেয়নি।"
+        : told === "not_sent" ? "ব্লক করা হয়েছে, কোনো মেসেজ পাঠানো হয়নি।"
+        : "ব্লক করা হয়েছে, কিন্তু মেসেজটি পাঠানো যায়নি।";
+      note = closed ? `${sent} খোলা ${closed}টি প্রস্তাব বন্ধ করা হয়েছে।` : sent;
+    } else {
+      await db().update(schema.users).set({ blocked: false, updatedAt: new Date() }).where(eq(schema.users.phone, phone));
+      await audit(email, "user.unblocked", "user", phone);
+    }
     revalidatePath(`/admin/users/${encodeURIComponent(phone)}`);
   });
+  return result.ok ? { ok: true, message: note } : result;
 }
 
 export async function eraseUserAction(form: FormData): Promise<ActionResult> {

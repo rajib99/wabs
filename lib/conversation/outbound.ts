@@ -22,6 +22,8 @@ export type SendOptions = {
   deferOnFailure?: boolean;
   /** Attach the channel's phone-sharing control, where it has one. */
   requestPhone?: boolean;
+  /** Tap-to-answer buttons, where the channel has them. A message left for the outbound queue goes without them. */
+  choices?: string[];
   /** Send the text as the channel's one-time-notification opt-in card for this topic, where it has one. */
   notificationRequest?: string;
 };
@@ -124,6 +126,8 @@ export async function sendToUser(phone: string, text: string, opts: SendOptions 
       ? await channel.requestNotification!(phone, optin, row.rawText ?? text)
       : opts.requestPhone && channel.requestPhone && !opts.image
       ? await channel.requestPhone(phone, row.rawText ?? text)
+      : opts.choices?.length && channel.sendChoices && !opts.image
+      ? await channel.sendChoices(phone, row.rawText ?? text, opts.choices)
       : opts.image
         ? await channel.sendImage(phone, opts.image, row.rawText ?? text)
         : await channel.sendText(phone, row.rawText ?? text); // a retry sends what was first queued, never a recomputed text

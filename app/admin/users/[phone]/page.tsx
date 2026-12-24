@@ -58,8 +58,9 @@ export default async function UserPage({ params }: { params: Promise<{ phone: st
       </Card>
       <Card className="flex flex-wrap items-center gap-2">
         <span className="break-all">{phone}</span><Badge>{user.status}</Badge>{user.blocked && <Badge>blocked</Badge>}
-        <ActionForm action={setBlockedAction} className="ml-auto">
+        <ActionForm action={setBlockedAction} className="ml-auto flex flex-wrap items-center gap-3">
           <input type="hidden" name="phone" value={phone} /><input type="hidden" name="blocked" value={String(!user.blocked)} />
+          {!user.blocked && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="notify" defaultChecked />ব্লকের কারণ জানিয়ে মেসেজ পাঠান</label>}
           <Button variant="outline">{user.blocked ? "আনব্লক" : "ব্লক"}</Button>
         </ActionForm>
       </Card>

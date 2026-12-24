@@ -39,6 +39,8 @@ export interface ChannelAdapter {
   readonly templateSettingKey?: string;
   /** Asks for a contact number using the channel's own sharing control. Absent when the identity already is one. */
   requestPhone?(to: string, text: string): Promise<SendResult>;
+  /** Sends the text with tap-to-answer buttons; a tap arrives as an ordinary text message with the button's label. Absent when the channel has none. */
+  sendChoices?(to: string, text: string, choices: string[]): Promise<SendResult>;
   /** Normalizes a channel payload. Does no I/O. */
   receiveMessage(payload: unknown): ReceivedPayload;
   sendText(to: string, text: string): Promise<SendResult>;

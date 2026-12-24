@@ -141,6 +141,13 @@
       "when": 1797516731142,
       "tag": "0019_groom_older",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798118895787,
+      "tag": "0020_chat_fixes",
+      "breakpoints": true
     }
   ]
 }

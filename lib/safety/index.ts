@@ -3,6 +3,7 @@ import { and, eq, gte, isNotNull, or, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { getChannel } from "@/lib/channel";
 import { db, schema } from "@/lib/db";
+import { sendToUser, type SendOutcome } from "@/lib/conversation/outbound";
 import { closeMatch, getMatch, isClosed, isVisibleTo } from "@/lib/matches";
 import { logger } from "@/lib/logger";
 import { getSetting, msg, setSetting } from "@/lib/settings";
@@ -215,6 +216,23 @@ export async function eraseUser(phone: string, actor = "user") {
 /** Sent straight through the channel: nothing about this user may be written back to the database. */
 export async function sendStopConfirmation(phone: string) {
   await getChannel().sendText(phone, await msg("stop_confirmed"));
+}
+
+/**
+ * The admin blocks someone for their behaviour: BS answers nothing more from them, their open proposals are closed
+ * (the other side is told and gets the next one; a payment goes to the inbox for a refund decision), and they are
+ * told why, once, unless the admin chose not to. Messenger only allows that message within 24 hours of their last one.
+ */
+export async function blockUser(phone: string, actor: string, { notify }: { notify: boolean }): Promise<{ told: SendOutcome | "not_sent"; closed: number }> {
+  const d = db();
+  const [user] = await d.update(users).set({ blocked: true, updatedAt: new Date() }).where(and(eq(users.phone, phone), eq(users.blocked, false))).returning();
+  if (!user) throw new Error("ব্যবহারকারী পাওয়া যায়নি, বা আগেই ব্লক করা");
+  let closed = 0;
+  const open = await d.select().from(schema.matches).where(or(eq(schema.matches.userA, phone), eq(schema.matches.userB, phone)));
+  for (const m of open) if (!isClosed(m.state) && (await closeMatch(m.id, "declined", "admin", "blocked", phone))) closed++;
+  const told = notify ? await sendToUser(phone, await msg("blocked_notice"), { dedupeKey: `blocked-${phone}-${Date.now()}` }) : "not_sent";
+  await audit(actor, "user.blocked", "user", phone, { notified: told, closedMatches: closed });
+  return { told, closed };
 }
 
 /** Under the minimum age: stop, remove what was said, and keep only a blocked marker for this number. */

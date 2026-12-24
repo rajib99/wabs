@@ -174,6 +174,16 @@ describe("sending", () => {
     await new MessengerAdapter().requestPhone(KEY, "নম্বর দিন");
     expect(sends()[0].message).toEqual({ text: "নম্বর দিন", quick_replies: [{ content_type: "user_phone_number" }] });
   });
+  it("sends yes/no buttons as quick replies on the last part, and a tap reads as typed text", async () => {
+    const { MessengerAdapter, parseMessengerEvent } = await mod();
+    await new MessengerAdapter().sendChoices(KEY, "বয়স কি ১৮+?", ["হ্যাঁ", "না"]);
+    expect(sends()[0].message).toEqual({ text: "বয়স কি ১৮+?", quick_replies: [{ content_type: "text", title: "হ্যাঁ", payload: "হ্যাঁ" }, { content_type: "text", title: "না", payload: "না" }] });
+    await new MessengerAdapter().sendChoices(KEY, "ক ".repeat(1500), ["হ্যাঁ"]);
+    expect(sends().slice(1).map((m: { message: { quick_replies?: unknown } }) => !!m.message.quick_replies)).toEqual([false, true]);
+    const tap = { object: "page", entry: [{ id: "page", messaging: [{ sender: { id: PSID }, recipient: { id: "page" }, timestamp: Date.now(), message: { mid: "m_t", text: "হ্যাঁ", quick_reply: { payload: "হ্যাঁ" } } }] }] };
+    expect(parseMessengerEvent(tap).messages[0]).toMatchObject({ type: "text", text: "হ্যাঁ" });
+    expect(parseMessengerEvent(tap).messages[0]).not.toHaveProperty("sharedPhone");
+  });
   it("sends an approved utility template outside the window, with parameters", async () => {
     await makeUser(KEY, "male", {}, { lastInboundAt: new Date(Date.now() - 48 * 3600_000) });
     await setSetting("messenger_templates", { contact_release: "bs_contact_release" });
