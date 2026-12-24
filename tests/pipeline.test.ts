@@ -198,7 +198,10 @@ describe("voice turned off", () => {
 });
 
 describe("sends that fail mid-step", () => {
-  const down = () => vi.spyOn(MockChannelAdapter.prototype, "sendText").mockRejectedValue(new Error("session down"));
+  const down = () => {
+    vi.spyOn(MockChannelAdapter.prototype, "sendChoices").mockRejectedValue(new Error("session down"));
+    return vi.spyOn(MockChannelAdapter.prototype, "sendText").mockRejectedValue(new Error("session down"));
+  };
   afterEach(() => vi.restoreAllMocks());
 
   it("the age gate keeps its message queued and is not re-judged by a retry", async () => {

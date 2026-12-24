@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne, notInArray, or, notLike } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, notInArray, or, notLike } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
 import { VOICE_NOTICE_KEY } from "@/lib/conversation/context";
 import { getEmbedder, getTranscriber, type Transcription } from "@/lib/ai";
@@ -50,9 +50,11 @@ export async function preflight(messageId: string): Promise<NextAction> {
   const done = async (): Promise<NextAction> => { await markProcessed(messageId); return "done"; };
 
   const voiceNotSupported = async () => {
-    await sendToUser(phone, await msg("voice_not_supported"), { dedupeKey: `${VOICE_NOTICE_KEY}${messageId}`, deferOnFailure: true });
+    const notice = await msg("voice_not_supported");
+    if (!(await justSaid(phone, notice))) await sendToUser(phone, notice, { dedupeKey: `${VOICE_NOTICE_KEY}${messageId}`, deferOnFailure: true });
     return done();
   };
+  const yesNo = async () => ({ choices: await getSetting<string[]>("yes_no_choices") });
 
   if (text && isStopCommand(text)) {
     await eraseUser(phone);
@@ -96,12 +98,16 @@ export async function preflight(messageId: string): Promise<NextAction> {
     if (!user.consentAt) await scrubMessages(phone);
     if (user.status === "new" || user.status === "consent_declined") {
       await d.update(users).set({ status: "awaiting_age" }).where(eq(users.phone, phone));
-      await sendToUser(phone, await msg("welcome_age_gate"), { dedupeKey: gateKey, deferOnFailure: true });
+      await sendToUser(phone, await msg("welcome_age_gate"), { dedupeKey: gateKey, deferOnFailure: true, ...(await yesNo()) });
       return done();
     }
-    if (m.type === "voice" && !(await getSetting<boolean>("voice_enabled"))) return voiceNotSupported();
+    // Sent before they could see our last message: a tap on an ad sends several at once, and none of them answers it.
+    if (await answeredSince(phone, m.createdAt)) return done();
     if (!text) {
-      await sendToUser(phone, await msg("voice_before_consent"), { dedupeKey: gateKey, deferOnFailure: true });
+      // A sticker, like, photo or voice note: say so once, with the question again and its buttons.
+      const notice = await msg(m.type === "voice" && !(await getSetting<boolean>("voice_enabled")) ? "voice_not_supported" : "voice_before_consent");
+      const reply = `${notice}\n\n${await msg(user.status === "awaiting_age" ? "welcome_age_gate" : "consent_request")}`;
+      if (!(await justSaid(phone, reply))) await sendToUser(phone, reply, { dedupeKey: `${VOICE_NOTICE_KEY}${messageId}`, deferOnFailure: true, ...(await yesNo()) });
       return done();
     }
     if (user.status === "awaiting_age") {
@@ -117,18 +123,18 @@ export async function preflight(messageId: string): Promise<NextAction> {
         return "done";
       }
       if (verdict === "unclear") {
-        await sendToUser(phone, await msg("age_gate_retry"), { dedupeKey: gateKey, deferOnFailure: true });
+        await sendToUser(phone, await msg("age_gate_retry"), { dedupeKey: gateKey, deferOnFailure: true, ...(await yesNo()) });
         return done();
       }
       await d.update(users).set({ status: "awaiting_consent", ageConfirmedAt: new Date() }).where(eq(users.phone, phone));
-      await sendToUser(phone, await msg("consent_request"), { dedupeKey: gateKey, deferOnFailure: true });
+      await sendToUser(phone, await msg("consent_request"), { dedupeKey: gateKey, deferOnFailure: true, ...(await yesNo()) });
       return done();
     }
     if (user.status === "awaiting_consent") {
       let answer = parseYesNo(text);
       if (answer === "unclear") answer = await interpretGateReply("consent", await msg("consent_request"), text);
       if (answer === "unclear") {
-        await sendToUser(phone, await msg("consent_retry"), { dedupeKey: gateKey, deferOnFailure: true });
+        await sendToUser(phone, await msg("consent_retry"), { dedupeKey: gateKey, deferOnFailure: true, ...(await yesNo()) });
         return done();
       }
       if (answer === "no") {
@@ -192,8 +198,37 @@ export async function preflight(messageId: string): Promise<NextAction> {
   if (m.type === "image") return "image";
   if (m.type === "document") return "document";
   if (m.type === "text" && text.trim()) return "agent";
-  await sendToUser(phone, await msg("unsupported_type"), { dedupeKey: gateKey, deferOnFailure: true });
+  // Left out of the AI's history like the voice notice, so the question before it is still the one being answered.
+  const unsupported = await msg("unsupported_type");
+  if (!(await justSaid(phone, unsupported))) await sendToUser(phone, unsupported, { dedupeKey: `${VOICE_NOTICE_KEY}${messageId}`, deferOnFailure: true });
   return done();
+}
+
+/** BS has written to them since `at`. */
+async function answeredSince(phone: string, at: Date): Promise<boolean> {
+  const [row] = await db().select({ id: messages.id }).from(messages)
+    .where(and(eq(messages.phone, phone), eq(messages.direction, "outbound"), gt(messages.createdAt, at))).limit(1);
+  return !!row;
+}
+
+/** BS's last message to them was exactly this: a second sticker or voice note in a row gets no second notice. */
+async function justSaid(phone: string, text: string): Promise<boolean> {
+  const [last] = await db().select({ rawText: messages.rawText }).from(messages)
+    .where(and(eq(messages.phone, phone), eq(messages.direction, "outbound"))).orderBy(desc(messages.createdAt)).limit(1);
+  return last?.rawText === text;
+}
+
+/**
+ * What to send when the AI could not answer. While the profile is unfinished the next question needs no AI, so
+ * it is asked, and the conversation keeps going. It is not counted as an ask: an outage must not use up a question's tries.
+ */
+export async function fallbackText(phone: string): Promise<string> {
+  const [user] = await db().select().from(users).where(eq(users.phone, phone));
+  if (user?.status === "active" && !user.profileComplete) {
+    const next = await getNextQuestion(phone);
+    if (next) return `${await msg("fallback_next_question")}\n\n${next.bengaliText}`;
+  }
+  return msg("fallback");
 }
 
 /**

@@ -223,6 +223,20 @@ export class MessengerAdapter implements ChannelAdapter {
     });
   }
 
+  /** Quick replies: the buttons go with the last part; a tap comes back as a message whose text is the label. */
+  async sendChoices(to: string, text: string, choices: string[]): Promise<SendResult> {
+    const psid = psidOf(to);
+    await this.showTyping(psid, text);
+    const parts = splitForMessenger(text);
+    const quick_replies = choices.slice(0, 13).map((c) => ({ content_type: "text", title: c.slice(0, 20), payload: c.slice(0, 20) }));
+    let first: SendResult | undefined;
+    for (const [i, part] of parts.entries()) {
+      const r = await this.sendMessage({ recipient: { id: psid }, messaging_type: "RESPONSE", message: { text: part, ...(i === parts.length - 1 ? { quick_replies } : {}) } });
+      first ??= r;
+    }
+    return first!;
+  }
+
   async sendImage(to: string, image: MediaFile, caption?: string): Promise<SendResult> {
     const psid = psidOf(to);
     const form = new FormData();

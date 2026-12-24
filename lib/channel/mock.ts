@@ -16,6 +16,7 @@ export class MockChannelAdapter implements ChannelAdapter {
     return Promise.resolve({ waMessageId: `mock-out-${randomUUID()}` });
   }
   sendText() { return this.result(); }
+  sendChoices() { return this.result(); }
   sendImage() { return this.result(); }
   sendTemplate() { return this.result(); }
   // The simulator's opt-in button posts the person's yes back as a NotificationOptin.

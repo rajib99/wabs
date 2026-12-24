@@ -6,7 +6,7 @@ import { askForNotifications } from "@/lib/conversation/notify";
 import { flushOutboundQueue, sendQueued, sendToUser } from "@/lib/conversation/outbound";
 import { drainGatewayEraseQueue } from "@/lib/safety";
 import {
-  askToRetype, contactVoiceReply, documentNotRead, embedMessage, handleImage, isPermanentMediaError, markProcessed, messageText, preflight, storeMedia, transcribeMessage,
+  askToRetype, contactVoiceReply, documentNotRead, embedMessage, fallbackText, handleImage, isPermanentMediaError, markProcessed, messageText, preflight, storeMedia, transcribeMessage,
 } from "@/lib/conversation/pipeline";
 import { db, schema } from "@/lib/db";
 import { closeMatch, advanceMatch, type MatchState, offerToWaitingSide } from "@/lib/matches";
@@ -79,7 +79,7 @@ export const waMessageReceived = inngest.createFunction(
         return runAgentTurn(phone, messageId, messageText(m));
       });
     } catch {
-      await step.run("fallback-reply", async () => sendToUser(phone, await msg("fallback"), { dedupeKey: `fallback-${messageId}` }));
+      await step.run("fallback-reply", async () => sendToUser(phone, await fallbackText(phone), { dedupeKey: `fallback-${messageId}` }));
     }
     if (turn) {
       const { replyKey } = turn;

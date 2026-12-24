@@ -49,8 +49,10 @@ export const DEFAULT_MESSAGES = {
   voice_unclear: "দুঃখিত, ভয়েস মেসেজটি ঠিকমতো বুঝতে পারিনি। দয়া করে লিখে জানান অথবা আবার পাঠান।",
   file_too_large: "দুঃখিত, ফাইলটি অনেক বড়। ১৬ এমবি-র ছোট ফাইল পাঠান।",
   photo_received: "ছবি পেয়েছি, ধন্যবাদ। পাঠানো ছবি কি আপনার (বা যাঁর জন্য পাত্র/পাত্রী খুঁজছেন তাঁর) প্রোফাইল ছবি? \"হ্যাঁ\" বা \"না\" লিখুন।",
-  unsupported_type: "দুঃখিত, এই ধরনের ফাইল আমি বুঝতে পারি না। লিখে বা ভয়েসে জানান।",
+  unsupported_type: "দুঃখিত, এই ধরনের ফাইল আমি বুঝতে পারি না। দয়া করে লিখে জানান।",
   fallback: "দুঃখিত, এই মুহূর্তে একটু সমস্যা হচ্ছে। অনুগ্রহ করে একটু পরে আবার লিখুন।",
+  // When the AI cannot answer while the profile is unfinished: the system asks the next question itself.
+  fallback_next_question: "দুঃখিত, আপনার শেষ মেসেজটি এই মুহূর্তে বুঝতে পারিনি। দয়া করে এই প্রশ্নের উত্তর দিন:",
   rate_limited: "আপনি খুব দ্রুত অনেক মেসেজ পাঠাচ্ছেন। অনুগ্রহ করে একটু পরে আবার লিখুন।",
   stop_confirmed: "আপনার প্রোফাইল, ছবি ও কথোপকথন মুছে ফেলা হয়েছে। আমরা আর মেসেজ পাঠাব না। আবার ব্যবহার করতে চাইলে যেকোনো সময় মেসেজ করবেন।",
   match_offer: "আপনার জন্য একটি সম্ভাব্য প্রস্তাব পাওয়া গেছে ({match_percent}% মিল)। বিস্তারিত জানতে চান? অনুমতি থাকলে ছবিও দেখাব। \"হ্যাঁ\" বা \"না\" লিখুন।",
@@ -86,6 +88,8 @@ export const DEFAULT_MESSAGES = {
   contact_release_disclaimer: "গুরুত্বপূর্ণ: বিয়ের আগে সব তথ্য নিজ দায়িত্বে যাচাই করে নিন। অন্য পক্ষের কোনো তথ্য আমরা যাচাই করিনি। কোনো সমস্যা হলে আমরা দায়ী থাকব না।",
   below_legal_age: "আইন অনুযায়ী বিয়ের বয়স পুরুষের ২১ ও নারীর ১৮ বছর। এই বয়স পূর্ণ হলে আমরা প্রস্তাব পাঠানো শুরু করব।",
   unverified_sender: "দুঃখিত, এই মুহূর্তে আপনার নম্বর যাচাই করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পরে আবার মেসেজ করুন।",
+  // Sent once when the admin blocks someone; after it BS answers nothing they send.
+  blocked_notice: "অসৌজন্যমূলক আচরণের কারণে আমরা আপনাকে ব্লক করেছি। এখন থেকে আপনার কোনো মেসেজের উত্তর দেওয়া হবে না।",
   report_received: "আপনার অভিযোগ পেয়েছি। প্রস্তাবটি বন্ধ করা হয়েছে এবং আমাদের টিম দেখবে।",
   escalated: "আপনার বিষয়টি আমাদের টিমকে জানানো হয়েছে, শীঘ্রই একজন যোগাযোগ করবেন।",
   profile_complete: "আপনার প্রোফাইল সম্পূর্ণ হয়েছে, ধন্যবাদ! উপযুক্ত প্রস্তাব পেলে আমরা আবার মেসেজ দেব।",
@@ -143,6 +147,8 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   daily_intro_limit: 3,
   // A question is put to someone at most this many times; then it is skipped and listed for the admin.
   max_question_asks: 3,
+  // The buttons under the 18+ and privacy questions. A tap arrives as this text, so each must read as a plain yes or no.
+  yes_no_choices: ["হ্যাঁ", "না"],
   // Other ways people write an answer, added by the admin: { question key: [{ word, value }] }.
   answer_words: {} as Record<string, { word: string; value: unknown }[]>,
   min_age_gate: 18,
