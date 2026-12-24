@@ -77,7 +77,12 @@ jobs:
           docker compose run --rm -T migrate </dev/null
           docker compose up -d --no-build --remove-orphans
           for i in \$(seq 1 30); do
-            docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" && { echo healthy; exit 0; }
+            if docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
+              echo healthy
+              # Inngest reads the app's functions only when it starts: without this, functions added in this release never run.
+              docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/api/inngest',{method:'PUT'}).then(async r=>{console.log('inngest sync',r.status,(await r.text()).slice(0,200));process.exit(r.ok?0:1)}).catch(e=>{console.error(e);process.exit(1)})"
+              exit 0
+            fi
             sleep 5
           done
           echo "app did not become healthy" >&2; exit 1
