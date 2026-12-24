@@ -25,6 +25,9 @@ x-app-env: &app-env
   MESSENGER_VERIFY_TOKEN: ${MESSENGER_VERIFY_TOKEN:-}
   MESSENGER_GRAPH_VERSION: ${MESSENGER_GRAPH_VERSION:-v27.0}
   PUBLIC_URL: https://${DOMAIN:-biyeshadi.live}
+  # Admin emails (new payments) through Resend. Optional: without a key no email is sent.
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  EMAIL_FROM: ${EMAIL_FROM:-BiyeShadi <onboarding@resend.dev>}
   WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
   WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
   WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}

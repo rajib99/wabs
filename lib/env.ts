@@ -70,6 +70,14 @@ export const env = {
         MESSENGER_GRAPH_BASE_URL: z.string().url().default("https://graph.facebook.com"),
       }),
     ),
+  /**
+   * Optional: without a key, admin emails are skipped. EMAIL_FROM must be on a domain verified in Resend; Resend's
+   * own test sender (the default) can only send to the email address of the Resend account.
+   */
+  resend: () => {
+    if (!process.env.RESEND_API_KEY) return null;
+    return parse("Email", z.object({ RESEND_API_KEY: secret, EMAIL_FROM: z.string().optional().transform((v) => v?.trim() || "BiyeShadi <onboarding@resend.dev>") }));
+  },
   publicUrl: () => (process.env.PUBLIC_URL || "https://biyeshadi.live").replace(/\/$/, ""),
   openwa: () =>
     parse(

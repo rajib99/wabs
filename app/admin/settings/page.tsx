@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, PageTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { requireRole } from "@/lib/admin-auth";
+import { env } from "@/lib/env";
 import { getSetting } from "@/lib/settings";
 import { saveSettingsAction } from "../actions";
 
@@ -12,10 +13,12 @@ const hours = (s: number) => Math.round((s / 3600) * 1000) / 1000;
 
 export default async function SettingsPage() {
   await requireRole("owner");
-  const [resp, payWait, followup, autoApprove, voiceEnabled] = await Promise.all([
+  const [resp, payWait, followup, autoApprove, voiceEnabled, payAutoHours, alertEmails] = await Promise.all([
     getSetting<number>("match_response_timeout_seconds"), getSetting<number>("payment_timeout_seconds"), getSetting<number>("call_followup_seconds"),
-    getSetting<boolean>("auto_approve_numbers"), getSetting<boolean>("voice_enabled"),
+    getSetting<boolean>("auto_approve_numbers"), getSetting<boolean>("voice_enabled"), getSetting<number>("payment_auto_approve_hours"),
+    getSetting<string[]>("payment_alert_emails"),
   ]);
+  const mailReady = !!env.resend();
   const num = (name: string, label: string, value: number, step = "1") => (
     <label className="flex flex-col gap-1 text-sm">{label}<Input type="number" name={name} defaultValue={value} step={step} min="0" required /></label>
   );
@@ -30,6 +33,17 @@ export default async function SettingsPage() {
             {num("payment_hours", "দুই পক্ষ আগ্রহী হওয়ার পর পেমেন্টের সময়", hours(payWait), "any")}
             {num("call_followup_hours", "নম্বর পাঠানোর কত পরে খোঁজ নেওয়া হবে", hours(followup), "any")}
           </div>
+        </Card>
+        <Card className="flex flex-col gap-3">
+          <h2 className="font-medium">পেমেন্ট</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {num("payment_auto_approve_hours", "যাচাই না করলে কত ঘণ্টা পরে নিজে থেকেই অনুমোদন (০ = বন্ধ)", payAutoHours, "any")}
+            <label className="flex flex-col gap-1 text-sm">নতুন পেমেন্টের ইমেইল যাবে (কমা দিয়ে একাধিক)
+              <Input type="text" name="payment_alert_emails" defaultValue={alertEmails.join(", ")} placeholder="name@example.com" />
+            </label>
+          </div>
+          <p className="text-sm text-muted-foreground">নিজে থেকে অনুমোদন হলে গ্রাহক সঙ্গে সঙ্গে অন্য পক্ষের নম্বর পেয়ে যান, টাকা আসুক বা না আসুক। তাই সময়ের মধ্যে bKash মিলিয়ে দেখুন।</p>
+          {!mailReady && <p className="text-sm text-destructive">সার্ভারে RESEND_API_KEY সেট করা নেই, তাই এখন কোনো ইমেইল যাবে না।</p>}
         </Card>
         <Card className="flex flex-col gap-3">
           <h2 className="font-medium">ফোন নম্বর</h2>

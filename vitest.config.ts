@@ -19,6 +19,7 @@ export default defineConfig({
       LOCAL_STORAGE_DIR: ".data/test-media",
       INNGEST_DEV: "1",
       LOG_LEVEL: "silent",
+      EMAIL_TRANSPORT: "mock",
     },
   },
 });
