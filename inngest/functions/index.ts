@@ -11,7 +11,7 @@ import {
 import { db, schema } from "@/lib/db";
 import { closeMatch, advanceMatch, type MatchState, offerToWaitingSide } from "@/lib/matches";
 import { activeUserPhones, findMatches, hasRoomForMatch } from "@/lib/matching/find";
-import { hasOpenPayments, settleVerifiedPayment } from "@/lib/payments";
+import { autoApprovePayments, emailNewPayment, hasOpenPayments, settleVerifiedPayment } from "@/lib/payments";
 import { getSetting, msg } from "@/lib/settings";
 import { eq } from "drizzle-orm";
 
@@ -211,6 +211,21 @@ export const paymentSettle = inngest.createFunction(
   },
 );
 
+/** The admin's email about a new payment. Retried if the mail server is down; skipped when no mail is set up. */
+export const paymentEmail = inngest.createFunction(
+  { id: "payment-email", retries: 3, triggers: [{ event: "payment/submitted" }] },
+  async ({ event, step }) => {
+    const { paymentId } = event.data as { paymentId: string };
+    return step.run("email", () => emailNewPayment(paymentId));
+  },
+);
+
+/** Payments nobody verified or rejected in time. Each is verified like an admin would, which releases the number. */
+export const paymentAutoApprove = inngest.createFunction(
+  { id: "payment-auto-approve", concurrency: { limit: 1 }, triggers: [{ cron: "*/10 * * * *" }] },
+  async ({ step }) => ({ approved: (await step.run("approve", () => autoApprovePayments())).length }),
+);
+
 /** Catches what was left behind while the channel was down: unsent messages and unfinished erasures. */
 export const outboundQueue = inngest.createFunction(
   { id: "outbound-queue", concurrency: { limit: 1 }, triggers: [{ cron: "*/2 * * * *" }] },
@@ -226,5 +241,5 @@ export const outboundQueue = inngest.createFunction(
 
 export const functions = [
   outboundQueue,
-  waMessageReceived, embedMessageFn, findMatchesFn, nightlyMatching, matchAdvance, matchExpiry, paymentSettle, callFollowup,
+  waMessageReceived, embedMessageFn, findMatchesFn, nightlyMatching, matchAdvance, matchExpiry, paymentSettle, callFollowup, paymentEmail, paymentAutoApprove,
 ];

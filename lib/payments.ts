@@ -1,8 +1,10 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray, lte, ne } from "drizzle-orm";
 import { inngest } from "@/inngest/client";
 import { audit } from "@/lib/audit";
 import { sendToUser } from "@/lib/conversation/outbound";
 import { db, schema } from "@/lib/db";
+import { sendEmail } from "@/lib/email";
+import { env } from "@/lib/env";
 import { getMatch, type Match, otherParty, transition } from "@/lib/matches";
 import { getSetting, msg } from "@/lib/settings";
 import { normalizeDigits, toAsciiDigits } from "@/lib/text";
@@ -92,6 +94,7 @@ export async function submitPayment(phone: string, matchId: string, walletHint: 
   }).onConflictDoNothing().returning({ id: payments.id });
   if (!row) return { ok: false, error: "this transaction ID has already been used" }; // lost a race on a unique index
   await audit("agent", "payment.submitted", "payment", row.id, { matchId, withTrx: !!trxId });
+  await inngest.send({ id: `payment-submitted-${row.id}`, name: "payment/submitted", data: { paymentId: row.id } });
   return { ok: true, paymentId: row.id, note: await msg("payment_claim_received") };
 }
 
@@ -104,6 +107,36 @@ export async function verifyPayment(paymentId: string, admin: string): Promise<b
   await audit(admin, "payment.verified", "payment", paymentId, { matchId: row.matchId });
   await inngest.send({ id: `payment-verified-${paymentId}`, name: "payment/verified", data: { matchId: row.matchId, phone: row.payerPhone, paymentId } });
   return true;
+}
+
+/** The admin's email about a new payment. Holds the payment's own details, never the customers' names or numbers. */
+export async function emailNewPayment(paymentId: string) {
+  const [p] = await db().select().from(payments).where(eq(payments.id, paymentId));
+  if (!p) return "gone";
+  const [to, hours] = await Promise.all([getSetting<string[]>("payment_alert_emails"), getSetting<number>("payment_auto_approve_hours")]);
+  const lines = [
+    `নতুন পেমেন্ট: ৳${p.amount} (${p.method})`,
+    p.trxId ? `Transaction ID: ${p.trxId}` : `TrxID নেই। পাঠানো নম্বরের শেষ ৪ সংখ্যা: ${p.senderWalletNumber ?? "-"}; গ্রাহক বলেছেন: ${p.claimDetails ?? "-"}`,
+    `সময়: ${p.createdAt.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" })} (বাংলাদেশ)`,
+    hours > 0 ? `${hours} ঘণ্টার মধ্যে যাচাই বা বাতিল না করলে নিজে থেকেই অনুমোদন হয়ে যাবে।` : "নিজে থেকে অনুমোদন বন্ধ আছে।",
+    "",
+    `যাচাই করুন: ${env.publicUrl()}/admin/payments`,
+  ];
+  return sendEmail({ to, subject: `BiyeShadi: নতুন পেমেন্ট ৳${p.amount}${p.trxId ? ` (${p.trxId})` : ""}`, text: lines.join("\n") });
+}
+
+/**
+ * Payments left waiting longer than payment_auto_approve_hours are verified as if by the admin, so nobody who paid
+ * waits for ever. Only while the match can still be paid for: one closed meanwhile already went to the inbox for a refund.
+ */
+export async function autoApprovePayments(now = new Date()): Promise<string[]> {
+  const hours = await getSetting<number>("payment_auto_approve_hours");
+  if (!(hours > 0)) return [];
+  const due = await db().select({ id: payments.id }).from(payments).innerJoin(schema.matches, eq(schema.matches.id, payments.matchId))
+    .where(and(eq(payments.status, "pending"), lte(payments.createdAt, new Date(now.getTime() - hours * 3600_000)), inArray(schema.matches.state, PAYABLE_STATES)));
+  const approved: string[] = [];
+  for (const { id } of due) if (await verifyPayment(id, "auto")) approved.push(id);
+  return approved;
 }
 
 export async function rejectPayment(paymentId: string, admin: string, reason: string): Promise<boolean> {

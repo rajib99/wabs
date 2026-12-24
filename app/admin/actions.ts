@@ -408,6 +408,14 @@ export async function deleteRuleAction(form: FormData): Promise<ActionResult> {
 }
 
 // ---- Timing, numbers and voice (owner) ----
+function alertEmails(raw: string): string[] {
+  const list = [...new Set(raw.split(/[,\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const bad = list.filter((e) => !z.string().email().safeParse(e).success);
+  if (bad.length) throw new Error(`ইমেইল ঠিক নেই: ${bad.join(", ")}`);
+  if (list.length > 10) throw new Error("সর্বোচ্চ ১০টি ইমেইল");
+  return list;
+}
+
 export async function saveSettingsAction(form: FormData): Promise<ActionResult> {
   return attempt("সেটিংস সংরক্ষিত হয়েছে", async () => {
     const { email } = await requireRole("owner");
@@ -417,6 +425,8 @@ export async function saveSettingsAction(form: FormData): Promise<ActionResult> 
       call_followup_seconds: Math.round(z.number().positive().parse(num(form, "call_followup_hours")) * 3600),
       voice_enabled: form.get("voice_enabled") === "on",
       auto_approve_numbers: form.get("auto_approve_numbers") === "on",
+      payment_auto_approve_hours: z.number().min(0).max(720).parse(num(form, "payment_auto_approve_hours")),
+      payment_alert_emails: alertEmails(str(form, "payment_alert_emails")),
     };
     for (const [key, value] of Object.entries(next)) await setSetting(key, value);
     await audit(email, "settings.updated", "settings", "general", next);

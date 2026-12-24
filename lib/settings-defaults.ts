@@ -149,6 +149,10 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   max_question_asks: 3,
   // The buttons under the 18+ and privacy questions. A tap arrives as this text, so each must read as a plain yes or no.
   yes_no_choices: ["হ্যাঁ", "না"],
+  // A payment nobody verified or rejected is verified by itself after this many hours. 0 turns it off.
+  payment_auto_approve_hours: 6,
+  // Who gets an email for each new payment.
+  payment_alert_emails: ["r404.dev@gmail.com"],
   // Other ways people write an answer, added by the admin: { question key: [{ word, value }] }.
   answer_words: {} as Record<string, { word: string; value: unknown }[]>,
   min_age_gate: 18,
